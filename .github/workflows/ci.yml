@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pandoc (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pandoc
+
+      - name: Install Pandoc (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install pandoc -y
+
+      - name: Check environment
+        run: python scripts/check_env.py --json
+
+      - name: Run unit tests
+        run: python tests/test_eq2word.py
+
+      - name: Dry-run one-click installer
+        run: python scripts/auto_setup.py --dry-run
