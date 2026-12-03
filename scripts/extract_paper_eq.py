@@ -71,7 +71,9 @@ def _maybe_reexec_in_venv() -> Optional[int]:
     if not vp.is_file():
         return None
     try:
-        if vp.resolve() == Path(sys.executable).resolve():
+        # Check sys.prefix instead of resolving vp/sys.executable symlinks!
+        # On macOS/Linux, .venv/bin/python is a symlink to the same base binary as host python3.
+        if Path(sys.prefix).resolve() == (SKILL_ROOT / ".venv").resolve():
             return None
     except OSError:
         pass

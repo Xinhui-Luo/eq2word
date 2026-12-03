@@ -329,7 +329,8 @@ def run_self_test(dry_run: bool = False) -> bool:
         return True
     env_proc = run_cmd([sys.executable, str(SCRIPTS_DIR / "check_env.py")])
     print(env_proc.stdout.strip())
-    test_proc = run_cmd([sys.executable, str(ROOT / "tests" / "test_eq2word.py")])
+    test_py = str(_venv_python()) if _venv_python().is_file() else sys.executable
+    test_proc = run_cmd([test_py, str(ROOT / "tests" / "test_eq2word.py")])
     if test_proc.returncode == 0:
         print("\n  [PASS] 全部自动化单元测试通过！")
         return True

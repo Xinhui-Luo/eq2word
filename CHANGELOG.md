@@ -2,6 +2,13 @@
 
 All notable changes to `eq2word` will be documented in this file.
 
+## [1.1.1] - 2026-12-03
+
+### Fixed
+- **macOS / Linux `.venv` re-exec bug (`extract_paper_eq.py`)**: Fixed `_maybe_reexec_in_venv()` comparing `vp.resolve() == Path(sys.executable).resolve()`, which always evaluated to `True` on Unix where `.venv/bin/python` is a symlink to the base interpreter; now compares `Path(sys.prefix).resolve()` against `eq2word/.venv` so host `python3` reliably re-execs into `.venv` for PyMuPDF PDF cropping.
+- **Installer self-test coverage (`auto_setup.py`)**: Run `tests/test_eq2word.py` via `eq2word/.venv` when present so PyMuPDF PDF cropping tests execute instead of being skipped during post-install verification.
+- **Docs**: Updated test suite comment in `README.md` and added `test_pdf_cli_venv_reexec` regression test in `tests/test_eq2word.py`.
+
 ## [1.1.0] - 2026-12-03
 
 ### Fixed

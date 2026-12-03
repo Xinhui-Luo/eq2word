@@ -143,7 +143,7 @@ eq2word/
 │   ├── recognition-checklist.md       # 截图识别与 PDF 乱码还原易混符号自检表
 │   └── word-font-and-style.md         # Word 新罗马小四 OMML 底层原理、VBA 批量兜底宏与 MathType 预设
 ├── tests/
-│   └── test_eq2word.py                # 9 项自动化单元测试
+│   └── test_eq2word.py                # 自动化单元测试与回归测试套件
 ├── README.md                          # 中文说明
 ├── README_EN.md                       # English README
 ├── CHANGELOG.md                       # 版本记录

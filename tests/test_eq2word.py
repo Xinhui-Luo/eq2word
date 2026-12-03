@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -423,6 +424,53 @@ class TestEq2Word(unittest.TestCase):
             # Left-aligned leqno "(3)" on page 2 should be located
             self.assertEqual(by_num["3"]["page"], 2)
             self.assertTrue(Path(by_num["3"]["image_path"]).is_file())
+
+    def test_pdf_cli_venv_reexec(self):
+        """Regression: host python3 must re-exec into eq2word/.venv on macOS/Linux even when .venv/bin/python is a symlink."""
+        vp = extract_paper_eq._venv_python()
+        if not vp.is_file():
+            self.skipTest("eq2word/.venv not present")
+        chk = subprocess.run(
+            [str(vp), "-c", "import pymupdf"],
+            capture_output=True,
+            text=True,
+        )
+        if chk.returncode != 0:
+            self.skipTest("pymupdf not installed in eq2word/.venv")
+
+        # Pick host Python outside .venv (works whether this test itself runs under host python or .venv python)
+        host_py = getattr(sys, "_base_executable", None) or sys.executable
+        if Path(host_py).parent == vp.parent:
+            host_py = sys.executable
+
+        with tempfile.TemporaryDirectory() as td:
+            pdf_path = Path(td) / "reexec_sample.pdf"
+            outdir = Path(td) / "crops"
+            create_code = (
+                "import pymupdf as fitz, sys; "
+                "d = fitz.open(); "
+                "p = d.new_page(width=595, height=842); "
+                "p.insert_text((100, 300), 'E = mc^2', fontsize=12); "
+                "p.insert_text((520, 300), '(1)', fontsize=11); "
+                "d.save(sys.argv[1]); d.close()"
+            )
+            subprocess.run([str(vp), "-c", create_code, str(pdf_path)], check=True)
+
+            env = dict(os.environ)
+            env.pop("EQ2WORD_IN_VENV", None)
+            proc = subprocess.run(
+                [host_py, str(SCRIPTS / "extract_paper_eq.py"), str(pdf_path), "--eq", "1", "--outdir", str(outdir)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                check=True,
+            )
+            res = json.loads(proc.stdout)
+            self.assertEqual(res["engine"], "pymupdf", f"Expected venv re-exec to use pymupdf, got: {res}")
+            self.assertEqual(res["missing"], [])
+            self.assertEqual(len(res["matched"]), 1)
+            self.assertTrue(Path(res["matched"][0]["image_path"]).is_file())
 
     def test_cli_end_to_end(self):
         proc = subprocess.run(
