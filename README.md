@@ -44,22 +44,25 @@ flowchart LR
 1. 点击页面右上角绿色 **`Code` → `Download ZIP`** 并解压；
 2. 进入解压后的 `eq2word` 文件夹：
    - **Windows 同学**：双击 **`一键安装.bat`**
-   - **macOS 同学**：双击 **`一键安装.command`**
+   - **macOS 同学**：双击 **`一键安装.command`**（注：通过浏览器 Download ZIP 下载时，macOS 会去掉脚本执行权限；若双击提示无权打开，在终端进入该文件夹执行 `chmod +x 一键安装.command && ./一键安装.command` 或直接运行 `python3 scripts/auto_setup.py`）
 
 ### 方式 B：命令行克隆后一键安装
 ```bash
 git clone https://github.com/Xinhui-Luo/eq2word.git
 cd eq2word
-python3 scripts/auto_setup.py
+# Windows 用 python，macOS/Linux 用 python3
+python scripts/auto_setup.py
+# 若只想装 Pandoc / PyMuPDF，不自动注册其他 Agent 目录：
+python scripts/auto_setup.py --deps-only
 ```
 
 > 也可以直接把文件夹丢进工作区，对你的本地 Agent 说一句：**「帮我运行 `eq2word/scripts/auto_setup.py` 一键配好」**。
 
 ### 一键安装脚本会自动替你干完 4 件事（免管理员权限、免手配环境变量）
-1. **自动配置 Pandoc**：Windows 优先 `winget` 安装，失败时自动下载官方绿色便携版解压到 `eq2word/.bin/pandoc.exe`；macOS 走 `brew`。
+1. **自动配置 Pandoc**：Windows 优先 `winget` 安装，失败时自动下载官方绿色便携版解压到 `eq2word/.bin/pandoc.exe`；macOS 优先 `brew`，无 Homebrew 时自动下载官方便携版到 `eq2word/.bin/pandoc`。
 2. **国内清华源自动装 PyMuPDF**：装在独立隔离的 `eq2word/.venv/` 中，不污染系统 Python，开启 **PDF 论文按公式编号自动高清裁图**。
-3. **自动注册到本机所有本地 Agent**：自动探测并接入 **Antigravity (`~/.gemini/config/skills`)、Claude Code (`~/.claude/skills`)、Codex CLI (`~/.codex/skills`) 与 `~/.agents/skills`**（Windows 使用免管理员权限的 `mklink /J` 目录联接，macOS 使用软链）。
-4. **自动跑完 9 项端到端自检**：看到 `🎉 全部配置完成` 后重开一次本地 Agent 即可直接使用。
+3. **自动注册到本机所有本地 Agent**（加 `--deps-only` 可跳过）：自动探测并接入 **Antigravity (`~/.gemini/config/skills`)、Claude Code (`~/.claude/skills`)、Codex CLI (`~/.codex/skills`) 与 `~/.agents/skills`**（Windows 使用免管理员权限的 `mklink /J` 目录联接，macOS 使用软链）。
+4. **自动跑完端到端单元测试**：看到 `🎉 全部配置完成` 后重开一次本地 Agent 即可直接使用。
 
 ---
 
@@ -94,29 +97,31 @@ python3 scripts/auto_setup.py
 
 ## 四、脚本命令行速查
 
+> Windows 请用 `python`（或 `py -3`），macOS / Linux 请用 `python3`；多行或含引号的公式推荐写入文件后通过 `--file` 传入。
+
 ```bash
 # 1. 默认：生成新罗马、小四、无编号的 Word .docx（带 OOXML 自动校验）
-python3 scripts/eq2word.py --format docx --latex '\mathcal{L} = \frac{1}{N}\sum_{i=1}^N (y_i - \hat{y}_i)^2' -o eq.docx
+python scripts/eq2word.py --format docx --latex '\mathcal{L} = \frac{1}{N}\sum_{i=1}^N (y_i - \hat{y}_i)^2' -o eq.docx
 
-# 2. 追加到已有 Word 文档末尾
-python3 scripts/eq2word.py --format docx --latex 'E = mc^2' --append thesis_draft.docx
+# 2. 追加到已有 Word 文档末尾（自动生成 thesis_draft.docx.bak 备份，最小侵入注入）
+python scripts/eq2word.py --format docx --latex 'E = mc^2' --append thesis_draft.docx
 
 # 3. 输出 MathML 并直接写入系统剪贴板
-python3 scripts/eq2word.py --format mathml --latex '\frac{\partial L}{\partial \theta}' --clipboard
+python scripts/eq2word.py --format mathml --latex '\frac{\partial L}{\partial \theta}' --clipboard
 
 # 4. 输出 Word Alt+= 兼容 LaTeX（无需 Pandoc）
-python3 scripts/eq2word.py --format word-latex --latex '\bm{x} \in \mathbb{R}^d'
+python scripts/eq2word.py --format word-latex --latex '\bm{x} \in \mathbb{R}^d'
 
 # 5. 输出 MathType Toggle TeX（无需 Pandoc）
-python3 scripts/eq2word.py --format mathtype --latex '\frac{1}{n}\sum_{i=1}^n x_i'
+python scripts/eq2word.py --format mathtype --latex '\frac{1}{n}\sum_{i=1}^n x_i'
 
 # 6. 上传整篇论文按编号提取（.pdf 高清裁图 / .tex 源码无损提取 / .md / .docx）
-python3 scripts/extract_paper_eq.py paper.pdf --eq "3, 6-8" --outdir ./eq_crops
-python3 scripts/extract_paper_eq.py paper.tex --eq "1, 2.1-2.3"
+python scripts/extract_paper_eq.py paper.pdf --eq "3, 6-8" --pad-top 120 --pad-bottom 120
+python scripts/extract_paper_eq.py paper.tex --eq "1, 2.1-2.3"
 
 # 7. 环境体检 & 运行全部单元测试
-python3 scripts/check_env.py
-python3 tests/test_eq2word.py
+python scripts/check_env.py
+python tests/test_eq2word.py
 ```
 
 ---

@@ -7,7 +7,7 @@ description: >-
   12pt / 小四, without equation numbers), with on-demand format switching between
   docx, mathml, word-latex, and mathtype plus Windows/macOS clipboard support.
   Use when the user asks to extract, transcribe, or convert paper formulas into
-  Word equations.
+  Word equations. Not for pure LaTeX-only OCR or general non-equation Word editing.
 ---
 
 # eq2word：论文公式转 Word 可编辑公式
@@ -19,6 +19,8 @@ description: >-
 - **不带公式编号**：自动剥离原论文中的 `(1)`、`(2.3)`、`[4]`、`\tag{...}`、`\label{...}`。
 - **字体与字号**：西文/数学变量与数字为 **Times New Roman（新罗马）**，中文为 **宋体**，字号 **小四（12pt / 24 半磅）**。
 - **默认输出格式**：**原生 `.docx`（Word OMML 公式）**；按用户口令随时切换 `mathml` / `word-latex` / `mathtype`，并支持 `--clipboard` 一键写入 Windows/macOS 剪贴板。
+
+> **脚本路径与跨平台调用约定**：下文 `<SKILL_DIR>` 指本 `SKILL.md` 所在目录（勿假设脚本位于用户当前工作目录）；Windows 用 `python`（或 `py -3`），macOS/Linux 用 `python3`。
 
 ---
 
@@ -32,26 +34,26 @@ description: >-
    - 若分子/分母或括号作用范围存在结构歧义，明确提示用户确认，不擅自定死。
 3. **整篇论文按公式编号提取（`.pdf` / `.tex` / `.md` / `.docx`）**
    - 用户提供论文路径并点名编号（如「把这篇文章的公式 (3) 和 (6)-(8) 给我」）时：
-     1. 先运行定位脚本：
+     1. 先运行定位脚本（默认裁图输出到系统临时目录，避免污染用户论文文件夹）：
         ```bash
-        python3 scripts/extract_paper_eq.py "<论文路径>" --eq "3, 6-8" --outdir "<临时裁图目录>"
+        python "<SKILL_DIR>/scripts/extract_paper_eq.py" "<论文路径>" --eq "3, 6-8"
         ```
-     2. 若为 **`.tex` / `.md`**：脚本返回无损原始 LaTeX（已展开常见 `\newcommand`），直接进入转换步骤。
+     2. 若为 **`.tex` / `.md` / `.docx`（带 Pandoc）**：脚本返回结构化 LaTeX（`.tex` 已支持常见 `\newcommand` / `\DeclareMathOperator` 宏展开、`align` 内嵌 `cases`/矩阵、章节编号与 `subequations`），核对后直接进入转换步骤。
      3. 若为 **`.pdf`**：
-        - 若脚本输出了高清裁图 `image_path`（`engine: pymupdf` 或 `pdftoppm`），用文件读取/视觉能力**看图转录**，绝不依赖原始 PDF 文本抽取结果拼公式。
-        - 若脚本返回 `mode: agent-direct-read`（未装 `pymupdf`），直接用读文件能力定位该 PDF 对应页并视觉核读，同时提示用户可 `pip install pymupdf` 提速。
+        - 若脚本输出了高清裁图 `image_path`（`engine: pymupdf` 或 `pdftoppm`），用文件读取/视觉能力**看图转录**，绝不依赖原始 PDF 文本抽取结果拼公式。若遇到多行大矩阵/长公式上下边缘被裁断，追加 `--pad-top 160 --pad-bottom 160` 重裁。
+        - 若脚本返回 `mode: agent-direct-read`（未装 `pymupdf`），直接用读文件能力定位该 PDF 对应页并视觉核读，同时提示用户可安装 `pymupdf` 提速。
      4. 核对编号与原文一一对应后，再剥离编号并转换输出。
 
 ---
 
 ## 二、按需切换输出格式
 
-根据用户当前要求选择对应模式（未指定时默认走 **`docx`**，若用户环境尚未装 `pandoc` 则先给出 `word-latex` / `mathml` 并提示一键安装命令）。完整切换表与粘贴指南见 [format-switching.md](./references/format-switching.md)。
+根据用户当前要求选择对应模式（未指定时默认走 **`docx`**；若环境尚未装 `pandoc`，先告知用户并可立即降级提供 `word-latex` / `mathtype`，或征得同意后安装依赖）。完整切换表、WPS 兼容性与粘贴指南见 [format-switching.md](./references/format-switching.md)。
 
 | 用户意图 / 口令 | `--format` | 适用场景与交付方式 |
 | :--- | :--- | :--- |
-| 默认 / “转成 Word” / “给我 docx” / 批量公式 / 图文混排 | `docx` | 生成 `.docx`（原生 OMML，新罗马小四，去编号）；支持 `--append <已有.docx>` 追加到论文草稿 |
-| “复制直接粘进 Word” / “MathML” / “写到剪贴板” | `mathml` | 输出标准 MathML（建议加 `--clipboard`），Word 里 `Ctrl+V` / 只保留文本即变原生公式 |
+| 默认 / “转成 Word” / “给我 docx” / 批量公式 / 图文混排 / WPS | `docx` | 生成 `.docx`（原生 OMML，新罗马小四，去编号）；支持 `--append <已有.docx>`（自动生成 `.docx.bak` 备份） |
+| “复制直接粘进 Word” / “MathML” / “写到剪贴板” | `mathml` | 输出标准 MathML（单条公式配合 `--clipboard` 最快；多条公式建议用 `docx`） |
 | “Word LaTeX” / “Alt+=” / “不要生成文件” | `word-latex` | 零依赖输出 Word 原生 `Alt+=` 兼容子集（自动降级 `\bm`、`\mathbb`、`align` 等不兼容写法） |
 | “MathType” / “Alt+\\” | `mathtype` | 零依赖输出 MathType Toggle TeX（`\[...\]` 或 `--inline` `$...$`） |
 
@@ -59,31 +61,31 @@ description: >-
 
 ## 三、执行与自检闭环（本地 Agent 标准流程）
 
-1. **首次运行或用户说“帮我一键配置/缺依赖”时**：
-   - 先体检：`python3 scripts/check_env.py`
-   - 若缺 Pandoc 或 PyMuPDF（或用户要求一键装好），直接运行傻瓜一键安装器：
+1. **环境检查与按需安装（遵守最小权限）**：
+   - 先体检：`python "<SKILL_DIR>/scripts/check_env.py"`
+   - 若缺 Pandoc 或 PyMuPDF：**先说明将要安装的组件并征得用户同意**，再运行仅装依赖的模式（不改动其他本地 Agent 的配置目录）：
      ```bash
-     python3 scripts/auto_setup.py
+     python "<SKILL_DIR>/scripts/auto_setup.py" --deps-only
      ```
-     （自动装 Pandoc 或免权限便携版 `.bin/pandoc.exe`、清华源隔离 `.venv` 装 `pymupdf`、自动注册到本机所有本地 Agent 并跑完自检。）
+     仅当用户明确要求“把 eq2word 一键注册到本机所有 Agent”时，才运行不带 `--deps-only` 的完整 `auto_setup.py`。
 2. **执行转换（始终以脚本完成最终格式化与校验）**：
-   - **生成 `.docx`（默认新罗马 + 小四 + 去编号）**：
+   - **优先用 `--file` 或 stdin 传入 LaTeX**（尤其是含导数 `'`、反斜杠、多行 `align`/`cases` 或批量公式时，可彻底规避 Windows `cmd`/PowerShell 与 bash 的引号转义坑）；输出 `.docx` 默认保存在用户当前工作区或输入文件同目录：
      ```bash
-     python3 scripts/eq2word.py --format docx --latex '<LaTeX公式>' -o "<输出路径>.docx"
+     # 推荐：写入临时 .txt / .json 后转换（单条或多条通用）
+     python "<SKILL_DIR>/scripts/eq2word.py" --format docx --file "<临时公式文件>" -o "<输出路径>.docx"
+
+     # 整段图文混排（保留正文 + 自动清洗并转换公式）
+     python "<SKILL_DIR>/scripts/eq2word.py" --format docx --mixed --file "<混排.md>" -o "<输出路径>.docx"
      ```
-   - **多条公式批量生成**：将多条公式写入 JSON 数组或空行分隔的临时 `.txt`，调用：
+   - 极简无引号单行公式也可直接传 `--latex`（Linux/macOS 用单引号，Windows PowerShell 优先 `--file`）：
      ```bash
-     python3 scripts/eq2word.py --format docx --file "<临时文件>" -o "<输出路径>.docx"
+     python "<SKILL_DIR>/scripts/eq2word.py" --format docx --latex "E = mc^2" -o "<输出路径>.docx"
      ```
-   - **整段图文混排（保留正文 + 转换公式）**：将混排 Markdown 写入临时 `.md`，调用：
-     ```bash
-     python3 scripts/eq2word.py --format docx --mixed --file "<混排.md>" -o "<输出路径>.docx"
-     ```
-   - **追加到已有论文草稿**：加 `--append "<目标.docx>"`。
-   - **一键写入系统剪贴板**：任意格式附加 `--clipboard`（Windows 走 PowerShell UTF-8 `Set-Clipboard`，规避中文 Windows 乱码）。
+   - **追加到已有论文草稿**：加 `--append "<目标.docx>"`（脚本会自动创建 `<目标.docx>.bak` 备份并以最小侵入方式注入，避免破坏原论文样式与 XML）。
+   - **一键写入系统剪贴板**：附加 `--clipboard`（Windows 走 PowerShell UTF-8 `Set-Clipboard`，规避中文 Windows 乱码）。
    - **按需覆盖排版参数**：`--size 五号` / `--font "Cambria Math"` / `--font-mode cambria` / `--keep-number`。
 3. **验证与交付**：
-   - `docx` 模式必须检查脚本返回的 `[PASS]` 与 `equation_count`、`leaked_latex == []`；若出现 `FAIL`（如未闭合括号或 Pandoc 未识别宏导致原样泄漏），修复 LaTeX 后重跑，直到 `[PASS]`。
+   - `docx` 模式必须检查脚本返回的 `[PASS]`、`equation_count` 与 `leaked_latex == []`；若出现 `FAIL`（如未闭合括号或 Pandoc 未识别宏导致原样泄漏），修复 LaTeX 后重跑，直到 `[PASS]`。
    - 向用户交付时给出：
      1. **最终文件链接 / 可复制内容**（若加了 `--clipboard`，明确提示已进剪贴板、切回 Word 直接 `Ctrl+V`）；
      2. **识别对照（干净 LaTeX 预览）**，方便用户一眼核对符号；
@@ -93,6 +95,6 @@ description: >-
 
 ## 四、深入参考（按需查阅）
 
-- 输出格式对照与 Word/MathType 粘贴步骤：[references/format-switching.md](./references/format-switching.md)
+- 输出格式对照、WPS 兼容性与 Word/MathType 粘贴步骤：[references/format-switching.md](./references/format-switching.md)
 - 截图识别与 PDF 乱码还原自检表（易混符号）：[references/recognition-checklist.md](./references/recognition-checklist.md)
 - Word 新罗马小四（OMML）底层机制、VBA 批量兜底宏与 MathType 设置：[references/word-font-and-style.md](./references/word-font-and-style.md)

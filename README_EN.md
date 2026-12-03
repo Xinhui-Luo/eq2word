@@ -47,13 +47,17 @@
 ```bash
 git clone https://github.com/Xinhui-Luo/eq2word.git
 cd eq2word
-python3 scripts/auto_setup.py
+python scripts/auto_setup.py
+# Or install dependencies only without modifying other local agents' skill directories:
+python scripts/auto_setup.py --deps-only
 ```
 
+> macOS note: if you downloaded the ZIP from GitHub and Finder blocks double-clicking `一键安装.command`, run `chmod +x 一键安装.command && ./一键安装.command` or `python3 scripts/auto_setup.py` in Terminal.
+
 `auto_setup.py` automatically:
-1. Installs Pandoc (or downloads a portable `pandoc.exe` into `eq2word/.bin/` on Windows with no admin rights).
+1. Installs Pandoc (or downloads an official portable binary into `eq2word/.bin/` on Windows/macOS with no admin rights).
 2. Installs `pymupdf` into an isolated `eq2word/.venv/` for high-DPI PDF equation cropping.
-3. Registers `eq2word` into detected local agents (`~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`) using admin-free NTFS junctions (`mklink /J`) on Windows and symlinks on macOS/Linux.
+3. Registers `eq2word` into detected local agents (`~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`) using admin-free NTFS junctions (`mklink /J`) on Windows and symlinks on macOS/Linux (skippable via `--deps-only`).
 4. Runs `scripts/check_env.py` and `tests/test_eq2word.py` to verify everything passes.
 
 ---

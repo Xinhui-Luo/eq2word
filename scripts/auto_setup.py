@@ -5,20 +5,21 @@ auto_setup.py — One-click idiot-proof installer for eq2word (Windows & macOS).
 What it does automatically:
   1. Ensures Pandoc is available (checks PATH -> winget/brew -> portable download into eq2word/.bin/).
   2. Installs PyMuPDF (fitz) into an isolated eq2word/.venv using Tsinghua PyPI mirror (optional, for PDF equation cropping).
-  3. Auto-registers the eq2word skill into all detected local AI Agents on this machine
+  3. Auto-registers the eq2word skill into detected local AI Agents on this machine
      (Antigravity ~/.gemini/config/skills, Claude Code ~/.claude/skills, Codex ~/.codex/skills, ~/.agents/skills),
      using admin-free NTFS Junctions (mklink /J) on Windows and symlinks on macOS/Linux.
+     Pass --deps-only (or --no-register) to skip modifying other agents' skill directories.
   4. Runs check_env.py and tests/test_eq2word.py to verify everything works end-to-end.
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -53,40 +54,70 @@ def run_cmd(cmd: List[str], check: bool = False) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", check=check)
 
 
+def _download_file(url: str, dest: Path, timeout: int = 60) -> None:
+    """Stream-download a URL to dest with explicit timeout (avoids hanging urlretrieve)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "eq2word-setup"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as out:
+        shutil.copyfileobj(resp, out, length=1024 * 128)
+
+
 # ---------------------------------------------------------------------------
 # Step 1: Pandoc (native .docx & MathML engine)
 # ---------------------------------------------------------------------------
 
-def _download_portable_pandoc_windows() -> Optional[Path]:
-    """Download latest Windows x86_64 portable Pandoc zip from GitHub Releases into eq2word/.bin/."""
+def _download_portable_pandoc(os_name: str) -> Optional[Path]:
+    """Download latest official portable Pandoc zip from GitHub Releases into eq2word/.bin/."""
+    arch = platform.machine().lower()
+    if os_name == "Windows":
+        # Pandoc releases windows-x86_64.zip (runs natively on x64 and via emulation on Windows ARM64)
+        suffix_candidates = ["-windows-x86_64.zip"]
+        target_name = "pandoc.exe"
+    elif os_name == "Darwin":
+        if "arm" in arch or "aarch64" in arch:
+            suffix_candidates = ["-arm64-macOS.zip", "-x86_64-macOS.zip"]
+        else:
+            suffix_candidates = ["-x86_64-macOS.zip"]
+        target_name = "pandoc"
+    else:
+        return None
+
     api_url = "https://api.github.com/repos/jgm/pandoc/releases/latest"
     req = urllib.request.Request(api_url, headers={"User-Agent": "eq2word-setup"})
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             meta = json.loads(resp.read().decode("utf-8"))
         zip_url = None
-        for asset in meta.get("assets", []):
-            name = asset.get("name", "")
-            if name.endswith("-windows-x86_64.zip"):
-                zip_url = asset.get("browser_download_url")
+        for suffix in suffix_candidates:
+            for asset in meta.get("assets", []):
+                if asset.get("name", "").endswith(suffix):
+                    zip_url = asset.get("browser_download_url")
+                    break
+            if zip_url:
                 break
         if not zip_url:
             return None
 
-        print(f"  正在下载便携版 Pandoc（免管理员权限，解压即用）...")
+        print("  正在下载官方便携版 Pandoc（免管理员权限，解压即用，超时 60s）...")
         BIN_DIR.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as td:
             zpath = Path(td) / "pandoc.zip"
-            urllib.request.urlretrieve(zip_url, zpath)
+            _download_file(zip_url, zpath, timeout=60)
             with zipfile.ZipFile(zpath, "r") as zf:
                 for member in zf.namelist():
-                    if member.endswith("pandoc.exe"):
-                        target = BIN_DIR / "pandoc.exe"
+                    if member.endswith(f"/{target_name}") or member == target_name:
+                        target = BIN_DIR / target_name
                         with zf.open(member) as src, open(target, "wb") as dst:
                             shutil.copyfileobj(src, dst)
-                        return target
+                        if os_name != "Windows":
+                            target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                        # Smoke-test extracted binary
+                        chk = run_cmd([str(target), "--version"])
+                        if chk.returncode == 0:
+                            return target
+                        target.unlink(missing_ok=True)
+                        return None
     except Exception as exc:
-        print(f"  [提示] 便携版下载未成功（可能网络受限）：{exc}")
+        print(f"  [提示] 便携版下载未成功（可能网络受限或超时）：{exc}")
     return None
 
 
@@ -113,7 +144,7 @@ def ensure_pandoc(dry_run: bool = False) -> bool:
                 print(f"  [OK] winget 安装 Pandoc 成功：{find_pandoc()}")
                 return True
             print("  [提示] winget 未能直接完成，尝试下载绿色便携版到 eq2word/.bin/ ...")
-        portable = _download_portable_pandoc_windows()
+        portable = _download_portable_pandoc("Windows")
         if portable and portable.is_file():
             print(f"  [OK] 绿色便携版 Pandoc 已就绪：{portable}")
             return True
@@ -127,7 +158,12 @@ def ensure_pandoc(dry_run: bool = False) -> bool:
             if proc.returncode == 0 and find_pandoc():
                 print(f"  [OK] Homebrew 安装 Pandoc 成功：{find_pandoc()}")
                 return True
-        print("  [警告] 未检测到 Homebrew 或安装失败，可运行 `brew install pandoc` 或前往 pandoc.org 安装。")
+        print("  [提示] 未检测到 Homebrew 或安装未完成，尝试下载 macOS 便携版到 eq2word/.bin/ ...")
+        portable = _download_portable_pandoc("Darwin")
+        if portable and portable.is_file():
+            print(f"  [OK] macOS 便携版 Pandoc 已就绪：{portable}")
+            return True
+        print("  [警告] Pandoc 自动安装失败，可运行 `brew install pandoc` 或前往 pandoc.org 安装。")
         return False
 
     print("  [提示] 请通过系统包管理器安装 pandoc（如 apt/dnf install pandoc）。")
@@ -145,14 +181,15 @@ def _venv_python() -> Path:
 
 
 def _has_fitz_anywhere() -> bool:
-    try:
-        __import__("fitz")
-        return True
-    except ImportError:
-        pass
+    for mod in ("pymupdf", "fitz"):
+        try:
+            __import__(mod)
+            return True
+        except ImportError:
+            continue
     vp = _venv_python()
     if vp.is_file():
-        proc = run_cmd([str(vp), "-c", "import fitz"])
+        proc = run_cmd([str(vp), "-c", "import importlib, importlib.util; importlib.import_module('pymupdf' if importlib.util.find_spec('pymupdf') else 'fitz')"])
         return proc.returncode == 0
     return False
 
@@ -215,27 +252,37 @@ def _detect_agent_skill_dirs() -> List[Tuple[str, Path]]:
     return found
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if hasattr(path, "is_junction") and path.is_junction():
+        return True
+    if platform.system() == "Windows" and os.path.lexists(str(path)):
+        probe = run_cmd(["cmd", "/c", "fsutil", "reparsepoint", "query", str(path)])
+        return probe.returncode == 0
+    return False
+
+
 def _link_or_copy_skill(target: Path, dry_run: bool = False) -> Tuple[bool, str]:
-    if target.resolve() == ROOT.resolve() and target.exists():
+    if target.exists() and target.resolve() == ROOT.resolve():
         return True, "已链接（无需重复操作）"
     if dry_run:
         return True, f"[DRY-RUN] 将链接至 {target}"
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    # Remove existing symlink/junction cleanly
-    if target.is_symlink():
-        target.unlink()
-    elif target.exists():
-        # Check if it's a Windows junction or previous copy
+    # Remove existing symlink or NTFS junction (including broken junctions where exists() is False!)
+    if _is_link_or_junction(target):
         if platform.system() == "Windows":
-            # rmdir removes a junction without deleting target files
-            probe = run_cmd(["cmd", "/c", "fsutil", "reparsepoint", "query", str(target)])
-            if probe.returncode == 0:
-                run_cmd(["cmd", "/c", "rmdir", str(target)])
-            else:
-                return True, "目标目录已存在实体文件夹（已保留未覆盖）"
+            run_cmd(["cmd", "/c", "rmdir", str(target)])
+            if os.path.lexists(str(target)):
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
         else:
-            return True, "目标目录已存在实体文件夹（已保留未覆盖）"
+            target.unlink()
+    elif os.path.lexists(str(target)):
+        return True, "目标目录已存在实体文件夹（已保留未覆盖）"
 
     if platform.system() == "Windows":
         # NTFS Directory Junction (/J) requires NO administrator privileges!
@@ -246,7 +293,7 @@ def _link_or_copy_skill(target: Path, dry_run: bool = False) -> Tuple[bool, str]
         shutil.copytree(
             ROOT,
             target,
-            ignore=shutil.ignore_patterns(".venv", "__pycache__", ".git", "eq_crops", "*.pyc"),
+            ignore=shutil.ignore_patterns(".venv", ".bin", "__pycache__", ".git", "eq_crops", "*.pyc"),
         )
         return True, "已复制到目标 skills 目录"
     else:
@@ -254,8 +301,11 @@ def _link_or_copy_skill(target: Path, dry_run: bool = False) -> Tuple[bool, str]
         return True, "已创建软链接"
 
 
-def register_skills(dry_run: bool = False) -> List[str]:
+def register_skills(dry_run: bool = False, skip_register: bool = False) -> List[str]:
     banner("3/4 自动注册 eq2word 到本机本地 Agent")
+    if skip_register:
+        print("  [跳过] 已按 --deps-only / --no-register 参数跳过其他 Agent 目录注册。")
+        return []
     targets = _detect_agent_skill_dirs()
     registered: List[str] = []
     for label, skills_dir in targets:
@@ -290,6 +340,13 @@ def run_self_test(dry_run: bool = False) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="eq2word 一键傻瓜式配置脚本（Windows & macOS）")
     parser.add_argument("--skip-pdf", action="store_true", help="跳过可选的 PyMuPDF 安装")
+    parser.add_argument(
+        "--deps-only",
+        "--no-register",
+        dest="no_register",
+        action="store_true",
+        help="仅安装依赖（Pandoc / PyMuPDF），不改动其他本地 Agent 的 skills 目录",
+    )
     parser.add_argument("--dry-run", action="store_true", help="仅预览将要执行的步骤，不改动系统")
     args = parser.parse_args()
 
@@ -301,7 +358,7 @@ def main() -> int:
 
     pandoc_ok = ensure_pandoc(dry_run=args.dry_run)
     ensure_pymupdf(skip_pdf=args.skip_pdf, dry_run=args.dry_run)
-    register_skills(dry_run=args.dry_run)
+    register_skills(dry_run=args.dry_run, skip_register=args.no_register)
     test_ok = run_self_test(dry_run=args.dry_run)
 
     print("\n========================================================")

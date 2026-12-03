@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated tests for eq2word.py and extract_paper_eq.py."""
+"""Automated unit & regression tests for eq2word.py, extract_paper_eq.py, check_env.py, and auto_setup.py."""
 
 from __future__ import annotations
 
@@ -23,9 +23,23 @@ W_NS = eq2word.W_NS
 M_NS = eq2word.M_NS
 
 
+def _make_minimal_docx(path: Path, doc_xml: str, styles_xml: str | None = None) -> None:
+    if styles_xml is None:
+        styles_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:styles xmlns:w="{W_NS}">'
+            '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr/></w:style>'
+            "</w:styles>"
+        )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+        zf.writestr("word/styles.xml", styles_xml.encode("utf-8"))
+
+
 class TestEq2Word(unittest.TestCase):
-    def test_strip_equation_number(self):
+    def test_strip_equation_number_and_nested_tag(self):
         self.assertEqual(eq2word.strip_equation_number(r"E = mc^2 \tag{1}"), "E = mc^2")
+        self.assertEqual(eq2word.strip_equation_number(r"E = mc^2 \tag{\text{A.1}}"), "E = mc^2")
         self.assertEqual(eq2word.strip_equation_number(r"E = mc^2 \label{eq:e} \quad (2.3a)"), "E = mc^2")
         self.assertEqual(eq2word.strip_equation_number(r"a + b   （4）"), "a + b")
         # Must NOT strip legitimate mathematical function calls!
@@ -37,9 +51,32 @@ class TestEq2Word(unittest.TestCase):
         self.assertEqual(eq2word.parse_size_half_points("五号"), 21)
         self.assertEqual(eq2word.parse_size_half_points("10.5pt"), 21)
 
+    def test_normalize_latex_and_mixed_markdown(self):
+        norm = eq2word.normalize_latex_for_pandoc(
+            r"\begin{subequations}\begin{align} \bm{x}_i \coloneqq \mathbbm{1}_{y>0} \tag{\text{S1}} \end{align}\end{subequations}"
+        )
+        self.assertIn(r"\begin{aligned}", norm)
+        self.assertIn(r"\boldsymbol{x}_i", norm)
+        self.assertIn(":=", norm)
+        self.assertIn(r"\mathbb{1}", norm)
+        self.assertNotIn(r"\tag", norm)
+        self.assertNotIn("subequations", norm)
+
+        mixed = (
+            "说明：代码 `\\bm{x}` 不应被改。\n\n"
+            "行内公式 $\\bm{x}_i \\in \\mathbbm{R}^d$ 和行间公式：\n\n"
+            "$$\n\\begin{align}\ny &= \\bm{W}x \\tag{5}\n\\end{align}\n$$\n"
+        )
+        cleaned_md = eq2word._normalize_mixed_markdown(mixed, keep_number=False)
+        self.assertIn(r"`\bm{x}`", cleaned_md)
+        self.assertIn(r"$\boldsymbol{x}_i \in \mathbb{R}^d$", cleaned_md)
+        self.assertIn(r"\begin{aligned}", cleaned_md)
+        self.assertIn(r"\boldsymbol{W}", cleaned_md)
+        self.assertNotIn(r"\tag", cleaned_md)
+
     def test_word_latex_sanitizer(self):
         out, warns = eq2word.convert_to_word_latex(
-            r"\mathcal{L} = \dfrac{1}{n}\sum_{i=1}^n \bm{x}_i \in \mathbb{R}^d \tag{3}"
+            r"\mathcal{L} = \dfrac{1}{n}\sum_{i=1}^n \bm{x}_i \in \mathbb{R}^d + \mathbb{F} + \mathbbm{1} + \text{if } x > 0 \tag{3}"
         )
         self.assertNotIn(r"\tag", out)
         self.assertNotIn(r"\dfrac", out)
@@ -47,17 +84,116 @@ class TestEq2Word(unittest.TestCase):
         self.assertIn(r"\frac", out)
         self.assertIn(r"\mathbf", out)
         self.assertIn("ℝ", out)
+        self.assertIn("𝔽", out)
+        self.assertIn("𝟙", out)
+        # Preserve spaces inside \text{if } instead of stripping spaces with \mathrm
+        self.assertIn(r"\text{if }", out)
         self.assertTrue(len(warns) >= 1)
 
     def test_mathtype_sanitizer(self):
-        out, _ = eq2word.convert_to_mathtype_tex(r"\bm{x} \coloneqq \dfrac{a}{b} \tag{2}")
+        out, _ = eq2word.convert_to_mathtype_tex(r"\bm{x} \coloneqq \dfrac{a}{b} + \mathbbm{1} \tag{2}")
         self.assertTrue(out.startswith(r"\[") and out.endswith(r"\]"))
         self.assertIn(r"\mathbf{x}", out)
+        self.assertIn(r"\mathbb{1}", out)
         self.assertIn(":=", out)
         self.assertNotIn(r"\tag", out)
 
         inline_out, _ = eq2word.convert_to_mathtype_tex(r"\alpha_i", inline=True)
         self.assertEqual(inline_out, r"$\alpha_i$")
+
+    def test_ooxml_schema_order_ctrlpr_and_leak_detection(self):
+        # Synthetic OOXML verifying schema ordering, <m:ctrlPr> preservation in tnr-smart,
+        # and leak detection on \sum_{i=1}^n and \alpha_i (which previously slipped past \b!)
+        sample_doc = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            "<w:body>"
+            "<w:p>"
+            '<w:pPr><w:pStyle w:val="Normal"/><w:sectPr/></w:pPr>'
+            '<w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:lang w:val="en-US"/></w:rPr><w:t>ok</w:t></w:r>'
+            "<m:oMath>"
+            '<m:r><m:rPr><m:lit/><m:brk/></m:rPr><m:t>x</m:t></m:r>'
+            '<m:d><m:dPr><m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr></m:ctrlPr></m:dPr><m:e><m:r><m:t>1</m:t></m:r></m:e></m:d>'
+            "</m:oMath>"
+            "</w:p>"
+            "<w:sectPr/>"
+            "</w:body></w:document>"
+        )
+        patched = eq2word._patch_document_xml(sample_doc.encode("utf-8"), "Times New Roman", "宋体", 24, "tnr-smart")
+        root = ET.fromstring(patched)
+
+        # 1. w:pPr -> w:rPr must appear BEFORE w:sectPr
+        ppr = root.find(f".//{{{W_NS}}}pPr")
+        ppr_tags = [eq2word._local_name(c.tag) for c in list(ppr)]
+        self.assertLess(ppr_tags.index("rPr"), ppr_tags.index("sectPr"))
+
+        # 2. w:rPr -> rStyle < rFonts < sz < lang
+        wrpr = root.find(f".//{{{W_NS}}}r/{{{W_NS}}}rPr")
+        wrpr_tags = [eq2word._local_name(c.tag) for c in list(wrpr)]
+        self.assertLess(wrpr_tags.index("rStyle"), wrpr_tags.index("rFonts"))
+        self.assertLess(wrpr_tags.index("sz"), wrpr_tags.index("lang"))
+
+        # 3. m:rPr -> lit < nor < sty < brk
+        mrpr = root.find(f".//{{{M_NS}}}r/{{{M_NS}}}rPr")
+        mrpr_tags = [eq2word._local_name(c.tag) for c in list(mrpr)]
+        self.assertEqual(mrpr_tags, ["lit", "nor", "sty", "brk"])
+
+        # 4. m:ctrlPr in tnr-smart must NOT be overwritten to Times New Roman
+        ctrl_rf = root.find(f".//{{{M_NS}}}ctrlPr/{{{W_NS}}}rPr/{{{W_NS}}}rFonts")
+        self.assertEqual(ctrl_rf.get(f"{{{W_NS}}}ascii"), "Cambria Math")
+        ctrl_sz = root.find(f".//{{{M_NS}}}ctrlPr/{{{W_NS}}}rPr/{{{W_NS}}}sz")
+        self.assertEqual(ctrl_sz.get(f"{{{W_NS}}}val"), "24")
+
+        # 5. validate_docx must catch leaked \sum_{i=1}^n and \alpha_i
+        with tempfile.TemporaryDirectory() as td:
+            leaked_docx = Path(td) / "leaked.docx"
+            leaked_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body>'
+                r'<w:p><w:r><w:t>\sum_{i=1}^n \alpha_i</w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>'
+                "</w:body></w:document>"
+            )
+            _make_minimal_docx(leaked_docx, leaked_xml)
+            rep = eq2word.validate_docx(leaked_docx)
+            self.assertFalse(rep["valid"])
+            self.assertTrue(len(rep["leaked_latex"]) >= 1)
+
+    def test_append_docx_preserves_original_xml_and_creates_backup(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "thesis.docx"
+            source = Path(td) / "new_eq.docx"
+            target_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+                'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14">'
+                "<w:body>"
+                "<!-- preserve user comment -->"
+                r'<w:p><w:r><w:t>Existing thesis text mentioning \alpha_i</w:t></w:r></w:p>'
+                "<w:sectPr/>"
+                "</w:body></w:document>"
+            )
+            source_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body>'
+                "<w:p><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></w:p>"
+                "<w:sectPr/>"
+                "</w:body></w:document>"
+            )
+            _make_minimal_docx(target, target_xml)
+            _make_minimal_docx(source, source_xml)
+
+            bak = eq2word.append_docx_body(target, source, backup=True)
+            self.assertIsNotNone(bak)
+            self.assertTrue(bak.is_file())
+
+            with zipfile.ZipFile(target, "r") as zf:
+                merged = zf.read("word/document.xml").decode("utf-8")
+            # Original comment & mc:Ignorable preserved untouched, xmlns:m added, oMath injected before w:sectPr
+            self.assertIn("<!-- preserve user comment -->", merged)
+            self.assertIn('mc:Ignorable="w14"', merged)
+            self.assertIn(f'xmlns:m="{M_NS}"', merged)
+            self.assertLess(merged.index("<m:oMath>"), merged.index("<w:sectPr/>"))
+            ET.fromstring(merged.encode("utf-8"))
 
     def test_docx_generation_tnr_xiaosi_and_validation(self):
         pandoc = eq2word.find_pandoc()
@@ -145,8 +281,9 @@ class TestEq2Word(unittest.TestCase):
             )
             self.assertTrue(r2["valid"])
             self.assertEqual(r2["equation_count"], 2)
+            self.assertIn("backup_path", r2)
 
-            mixed_md = "对于任意输入 $x_i \\in \\mathbb{R}^d$，损失函数定义为：\n\n$$\\mathcal{L} = \\frac{1}{n}\\sum_{i=1}^n x_i^2 \\tag{5}$$\n"
+            mixed_md = "对于任意输入 $\\bm{x}_i \\in \\mathbbm{R}^d$，损失函数定义为：\n\n$$\\mathcal{L} \\coloneqq \\frac{1}{n}\\sum_{i=1}^n x_i^2 \\tag{5}$$\n"
             mixed_docx = Path(td) / "mixed.docx"
             r3 = eq2word.build_docx([], mixed_docx, pandoc, mixed_markdown=mixed_md)
             self.assertTrue(r3["valid"])
@@ -161,37 +298,131 @@ class TestEq2Word(unittest.TestCase):
         self.assertIn("<mfrac>", mml)
         self.assertNotIn("<annotation", mml)
 
-    def test_extract_paper_eq_spec_and_tex(self):
+    def test_extract_paper_eq_spec_and_tex_advanced(self):
         self.assertEqual(
             extract_paper_eq.parse_eq_spec("Eq. (3), 5-7, (2.1)-(2.3)"),
             ["3", "5", "6", "7", "2.1", "2.2", "2.3"],
         )
+        self.assertEqual(
+            extract_paper_eq.parse_eq_spec("公式 (3) 和 (6)-(8)"),
+            ["3", "6", "7", "8"],
+        )
 
+        # Regression: subscripted macro (\vx_i), parameterized macro (\norm{x}), \DeclareMathOperator,
+        # nested cases inside align, \numberwithin{equation}{section}, and subequations!
         sample_tex = r"""
+\numberwithin{equation}{section}
 \newcommand{\RR}{\mathbb{R}}
+\newcommand{\vx}{\mathbf{x}}
+\newcommand{\norm}[1]{\left\|#1\right\|}
+\DeclareMathOperator*{\argmin}{arg\,min}
 \begin{document}
+\section{Intro}
 \begin{equation}
-  x \in \RR^d \label{eq:first}
+  \vx_i \in \RR_1^d, \quad \argmin_x \norm{\vx_i} \label{eq:first}
 \end{equation}
 \begin{equation*}
   y = 0
-\end{equation*}
+\end{equation}
+\section{Method}
 \begin{align}
-  a &= b + c \\
+  f(x) &= \begin{cases}
+    1 & x > 0 \\
+    0 & x \le 0
+  \end{cases} \label{eq:cases} \\
   d &= e + f \nonumber \\
-  g &= h + i \label{eq:third}
+  g(x) &= h + i \label{eq:g}
 \end{align}
+\begin{subequations}
+\begin{align}
+  u &= 1 \\
+  v &= 2
+\end{align}
+\end{subequations}
 \end{document}
 """
         with tempfile.TemporaryDirectory() as td:
             tex_file = Path(td) / "paper.tex"
             tex_file.write_text(sample_tex, encoding="utf-8")
-            res = extract_paper_eq.extract_from_tex(tex_file, ["1", "3"])
-            self.assertEqual(res["total_numbered_equations"], 3)
+            res = extract_paper_eq.extract_from_tex(tex_file, ["1.1", "2.1", "2.2", "2.3a", "2.3b"])
+            self.assertEqual(res["numbering_scheme"], "section")
+            self.assertEqual(res["total_numbered_equations"], 5)
             self.assertEqual(res["missing"], [])
-            self.assertEqual(len(res["matched"]), 2)
-            self.assertIn(r"\mathbb{R}^d", res["matched"][0]["latex"])
-            self.assertIn("g &= h + i", res["matched"][1]["latex"])
+            by_num = {m["number"]: m["latex"] for m in res["matched"]}
+            self.assertIn(r"\mathbf{x}_i", by_num["1.1"])
+            self.assertIn(r"\mathbb{R}_1^d", by_num["1.1"])
+            self.assertIn(r"\operatorname*{arg\,min}", by_num["1.1"])
+            self.assertIn(r"\left\|\mathbf{x}_i\right\|", by_num["1.1"])
+            # cases inside align must remain intact as a single equation 2.1!
+            self.assertIn(r"\begin{cases}", by_num["2.1"])
+            self.assertIn(r"\end{cases}", by_num["2.1"])
+            self.assertIn("g(x) &= h + i", by_num["2.2"])
+            self.assertIn("u &= 1", by_num["2.3a"])
+            self.assertIn("v &= 2", by_num["2.3b"])
+
+    def test_extract_from_md_and_docx(self):
+        with tempfile.TemporaryDirectory() as td:
+            md_path = Path(td) / "paper.md"
+            md_path.write_text("$$\na = b \\tag{\\text{A.1}}\n$$\n\n$$\nc = d\n$$\n", encoding="utf-8")
+            md_res = extract_paper_eq.extract_from_md(md_path, ["\\text{A.1}", "2"])
+            self.assertEqual(md_res["missing"], [])
+            self.assertEqual(len(md_res["matched"]), 2)
+
+            docx_path = Path(td) / "paper.docx"
+            doc_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body>'
+                "<w:p><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath><w:r><w:t> (3)</w:t></w:r></w:p>"
+                "</w:body></w:document>"
+            )
+            _make_minimal_docx(docx_path, doc_xml)
+            dx_res = extract_paper_eq.extract_from_docx(docx_path, ["3"])
+            self.assertEqual(dx_res["missing"], [])
+            self.assertEqual(len(dx_res["matched"]), 1)
+            self.assertEqual(dx_res["matched"][0]["number"], "3")
+
+    def test_extract_from_pdf_line_merge_and_dedup(self):
+        try:
+            try:
+                import pymupdf as fitz  # type: ignore
+            except ImportError:
+                import fitz  # type: ignore
+        except ImportError:
+            self.skipTest("pymupdf not installed")
+
+        with tempfile.TemporaryDirectory() as td:
+            pdf_path = Path(td) / "sample.pdf"
+            outdir = Path(td) / "crops"
+            doc = fitz.open()
+            # Page 1: inline citation "( 1 )" near middle + split right-margin tag "( 2.1 )"
+            p1 = doc.new_page(width=595, height=842)
+            p1.insert_text((250, 200), "see Eq. (1) above", fontsize=11)
+            p1.insert_text((100, 350), "L(x) = a + b", fontsize=12)
+            p1.insert_text((515, 350), "(", fontsize=11)
+            p1.insert_text((521, 350), "2.1", fontsize=11)
+            p1.insert_text((539, 350), ")", fontsize=11)
+            # Page 2: true right-margin Eq. (1) + left-aligned leqno (3)
+            p2 = doc.new_page(width=595, height=842)
+            p2.insert_text((100, 300), "E = mc^2", fontsize=12)
+            p2.insert_text((520, 300), "(1)", fontsize=11)
+            p2.insert_text((50, 500), "(3)", fontsize=11)
+            p2.insert_text((150, 500), "y = kx + b", fontsize=12)
+            doc.save(str(pdf_path))
+            doc.close()
+
+            res = extract_paper_eq.extract_from_pdf(pdf_path, ["1", "2.1", "3"], outdir=outdir, dpi=150)
+            self.assertEqual(res["engine"], "pymupdf")
+            self.assertEqual(res["missing"], [])
+            by_num = {m["number"]: m for m in res["matched"]}
+            # Eq. (1) should deduplicate to page 2 (right margin), not page 1's inline citation
+            self.assertEqual(by_num["1"]["page"], 2)
+            self.assertTrue(Path(by_num["1"]["image_path"]).is_file())
+            # Split "( 2.1 )" on page 1 should be merged and cropped
+            self.assertEqual(by_num["2.1"]["page"], 1)
+            self.assertTrue(Path(by_num["2.1"]["image_path"]).is_file())
+            # Left-aligned leqno "(3)" on page 2 should be located
+            self.assertEqual(by_num["3"]["page"], 2)
+            self.assertTrue(Path(by_num["3"]["image_path"]).is_file())
 
     def test_cli_end_to_end(self):
         proc = subprocess.run(
@@ -204,6 +435,16 @@ class TestEq2Word(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertIn("os", data)
         self.assertIn("supported_formats_now", data)
+
+        # Dry-run auto_setup.py with --deps-only
+        setup_proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "auto_setup.py"), "--dry-run", "--deps-only"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("--deps-only", setup_proc.stdout)
 
 
 if __name__ == "__main__":

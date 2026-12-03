@@ -2,6 +2,26 @@
 
 All notable changes to `eq2word` will be documented in this file.
 
+## [1.1.0] - 2026-12-03
+
+### Fixed
+- **TeX command boundary bug (`\b` -> `(?![A-Za-z])`)**: Fixed macro expansion failing on subscripted macros (e.g., `\vx_i`, `\RR_1`) and `validate_docx` missing leaked commands followed by underscores (e.g., `\sum_{i=1}^n`, `\alpha_i`).
+- **Nested environments inside `align`**: Replaced naive `\\` regex splitting in `extract_paper_eq.py` with depth-aware scanning so `cases`, `pmatrix`, `bmatrix`, and `aligned` inside `align` are never split in half or shift subsequent equation numbers.
+- **`--mixed` Markdown normalization**: Applied `normalize_latex_for_pandoc()` to math blocks inside `--mixed` Markdown (preserving code blocks) and added explicit notice when `--clipboard` is combined with `--mixed`.
+- **Safe `--append` to existing `.docx`**: Switched to minimal-invasive XML injection before trailing `<w:sectPr>` / `</w:body>` (preserving original namespaces, comments, and `mc:Ignorable`), added automatic `.docx.bak` backup (`--no-backup` to opt out), scoped leak checks to newly generated equations, and added friendly errors when the target file is open in Word/WPS.
+- **OOXML schema compliance**: Fixed `<m:ctrlPr>` font preservation in `tnr-smart` mode (keeping Cambria Math metrics for stretchy delimiters/operators) and enforced canonical OOXML child order for `<w:rPr>`, `<w:pPr>`, and `<m:rPr>`.
+- **Nested `\tag{...}` & clipboard edge cases**: Handled nested braces like `\tag{\text{A.1}}`, preserved spaces/CJK inside `\text{...}` in `word-latex`, expanded Unicode blackboard-bold coverage to `A–Z, 0, 1`, escaped Windows clipboard temp paths via env var, and warned on multi-equation MathML clipboard paste.
+- **Windows / macOS installers**: Fixed `一键安装.bat` false positive on the 0-byte WindowsApps `python.exe` stub; fixed `一键安装.command` closing immediately on error (`set -e`); handled broken NTFS junctions and added explicit download timeouts + macOS portable Pandoc fallback in `auto_setup.py`.
+
+### Added
+- **Richer paper extraction (`extract_paper_eq.py`)**:
+  - `.tex`: Added `\numberwithin{equation}{section|chapter}`, `\begin{subequations}`, parameterized `\newcommand` (1–4 args), `\DeclareMathOperator`, multi-pass macro expansion, and `alignat`.
+  - `.pdf`: Activated line-level edge token merging (handles split `( 1 )` tokens and left-margin `leqno`), added cross-page confidence deduplication, exposed `--pad-top` / `--pad-bottom`, defaulted `--outdir` to system temp dir, and added ABI-safe `.venv` subprocess re-exec.
+  - `.docx`: Added Pandoc-powered LaTeX extraction alongside OMML text previews.
+- **Least-privilege skill workflow (`SKILL.md` & `auto_setup.py`)**:
+  - Added `--deps-only` / `--no-register` to `auto_setup.py`; updated `SKILL.md` to confirm with users before installing dependencies, resolve `<SKILL_DIR>` paths explicitly, prefer `--file`/stdin for complex formulas on Windows, and document WPS Office compatibility.
+- **Expanded test suite (`tests/test_eq2word.py`)**: Added regression tests covering subscripted macros, `align` + `cases`, `\numberwithin` + `subequations`, nested `\tag`, `--mixed` normalization, leak detection on `\sum_{i=1}^n`, PDF cropping (with synthetic PyMuPDF test), `.md` / `.docx` extraction, and safe `--append` with backup.
+
 ## [1.0.0] - 2026-12-02
 
 ### Added
