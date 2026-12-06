@@ -1153,6 +1153,46 @@ def load_formulas_from_file(path: Path) -> List[str]:
     return [chunk.strip() for chunk in re.split(r"\n\s*\n", raw) if chunk.strip()]
 
 
+BUILTIN_JOURNAL_EQ_PRESETS = {
+    "cn-thesis-default": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 12.0},
+    "ieee-tro": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.0},
+    "ieee-tac": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.0},
+    "aiaa-jgcd": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.0},
+    "hkxb-cn": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.5},
+}
+
+
+def resolve_journal_equation_preset(query: str) -> dict:
+    """Resolve equation typography preset from sibling/env journal-presets repo or built-in fallback."""
+    script_root = Path(__file__).resolve().parent.parent
+    candidates = []
+    if os.environ.get("JOURNAL_PRESETS_DIR"):
+        candidates.append(Path(os.environ["JOURNAL_PRESETS_DIR"]))
+    candidates.extend([script_root.parent / "journal-presets", script_root / "journal-presets", Path.home() / "journal-presets"])
+    for cand in candidates:
+        resolver = cand / "scripts" / "resolve_preset.py"
+        if resolver.is_file():
+            sys.path.insert(0, str(resolver.parent))
+            try:
+                import resolve_preset  # type: ignore
+
+                preset = resolve_preset.find_preset(query)
+                eq = preset.get("equation", {})
+                return {
+                    "id": preset.get("id", query),
+                    "font_en": eq.get("font_en", "Times New Roman"),
+                    "font_zh": eq.get("font_zh", "宋体"),
+                    "font_size_pt": float(eq.get("font_size_pt", 12.0)),
+                }
+            finally:
+                if str(resolver.parent) in sys.path:
+                    sys.path.remove(str(resolver.parent))
+    q = query.strip().lower()
+    if q in BUILTIN_JOURNAL_EQ_PRESETS:
+        return {"id": q, **BUILTIN_JOURNAL_EQ_PRESETS[q]}
+    raise KeyError(f"Journal preset '{query}' not found (install/clone journal-presets alongside eq2word).")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="eq2word: Convert paper formulas (LaTeX) into Word-ready formats (Times New Roman, 小四 12pt, no numbers)."
@@ -1169,9 +1209,14 @@ def main() -> int:
     parser.add_argument("--output", "-o", type=Path, help="Output file path (default: ./eq2word_output.docx for docx).")
     parser.add_argument("--append", type=Path, help="Append generated OMML equations into an existing .docx file.")
     parser.add_argument("--no-backup", action="store_true", help="Skip creating .docx.bak backup when using --append.")
-    parser.add_argument("--font", default="Times New Roman", help="Latin/math font name (default: Times New Roman).")
-    parser.add_argument("--east-asia-font", default="宋体", help="East Asian font name (default: 宋体).")
-    parser.add_argument("--size", default="小四", help="Font size: 小四/12pt/五号/10.5pt etc. (default: 小四).")
+    parser.add_argument("--font", default=None, help="Latin/math font name (default: Times New Roman).")
+    parser.add_argument("--east-asia-font", default=None, help="East Asian font name (default: 宋体).")
+    parser.add_argument("--size", default=None, help="Font size: 小四/12pt/五号/10.5pt etc. (default: 小四).")
+    parser.add_argument(
+        "--journal",
+        default=None,
+        help="Optional target journal preset ID/alias from journal-presets (e.g. ieee-tro, aiaa-jgcd, hkxb-cn).",
+    )
     parser.add_argument(
         "--font-mode",
         choices=["tnr-smart", "all-normal", "cambria"],
@@ -1184,6 +1229,15 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Output structured JSON result.")
 
     args = parser.parse_args()
+    journal_preset = resolve_journal_equation_preset(args.journal) if args.journal else None
+    if journal_preset:
+        args.font = args.font or journal_preset["font_en"]
+        args.east_asia_font = args.east_asia_font or journal_preset["font_zh"]
+        args.size = args.size or f"{journal_preset['font_size_pt']:g}pt"
+    else:
+        args.font = args.font or "Times New Roman"
+        args.east_asia_font = args.east_asia_font or "宋体"
+        args.size = args.size or "小四"
     half_points = parse_size_half_points(args.size)
     pandoc_bin = find_pandoc()
 

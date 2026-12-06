@@ -494,6 +494,15 @@ class TestEq2Word(unittest.TestCase):
         )
         self.assertIn("--deps-only", setup_proc.stdout)
 
+    def test_journal_preset_resolution(self):
+        tro = eq2word.resolve_journal_equation_preset("ieee-tro")
+        self.assertEqual(tro["font_en"], "Times New Roman")
+        self.assertEqual(tro["font_size_pt"], 10.0)
+
+        hkxb = eq2word.resolve_journal_equation_preset("hkxb-cn")
+        self.assertEqual(hkxb["font_zh"], "宋体")
+        self.assertEqual(hkxb["font_size_pt"], 10.5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

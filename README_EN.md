@@ -87,6 +87,17 @@ python3 scripts/extract_paper_eq.py paper.tex --eq "1-3"
 
 ---
 
+## Research Skill Suite
+
+| Repository | Purpose | Status |
+| :--- | :--- | :--- |
+| [research-lets-go](https://github.com/Xinhui-Luo/research-lets-go) | Literature discovery, attribution-audited deep reading, and Obsidian research vault | ✅ Open Source |
+| **eq2word** (this repo) | Paper equations (screenshots / text / PDF) → native Word OMML (supports `--journal`) | ✅ Open Source |
+| [tab2word](https://github.com/Xinhui-Luo/tab2word) | Zero-dependency academic three-line table converter for Word/WPS (`.docx`) | ✅ Open Source |
+| [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | Machine-readable formatting presets for 27 Control/Robotics/Aerospace journals | ✅ Open Source |
+
+---
+
 ## License
 
 Released under the [MIT License](./LICENSE).
