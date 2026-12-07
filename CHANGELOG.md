@@ -2,6 +2,20 @@
 
 All notable changes to `eq2word` will be documented in this file.
 
+## [1.2.0] - 2026-12-07
+
+### Added
+- **Journal preset integration (`--journal`)**: Added native `--journal <id|alias>` support linking with sibling `journal-presets` (with built-in fallback for common journals) to apply target journal equation font/size rules automatically.
+
+### Fixed
+- **Windows `一键安装.bat` delayed expansion**: Enabled `setlocal EnableDelayedExpansion` and switched parenthesized block checks to `!errorlevel!` / `!PY_CMD!` with explicit `winget` exit-code verification, fixing `py -3` detection and reviving the `winget` auto-install branch.
+- **`--mixed` Markdown single-pass math parsing & currency guard**: Replaced sequential overlapping `re.sub` passes with a single-pass tokenizer so `\\[6pt]` / `\\(` linebreaks inside display equations never corrupt subsequent prose/equations, and guarded inline `$...$` against plain currency amounts like `$5 and $10`.
+- **`validate_docx` leak detection**: Fixed `_LEAK_PAT` so leaked `\begin{...}` / `\end{...}` environments are accurately flagged instead of bypassed by a trailing `(?![A-Za-z])` lookahead.
+- **Windows UTF-8 BOM support**: Switched `--file` and `--mixed` file reads to `utf-8-sig` (and stripped leading `\ufeff` on stdin) so PowerShell/Notepad UTF-8-BOM files parse cleanly.
+- **`--keep-number` `\tag{...}` preservation**: Converted `\tag{X}` / `\tag*{X}` to Pandoc-renderable `\qquad (X)` / `\qquad X` when `--keep-number` is enabled so equation numbers are preserved in `.docx` OMML and MathML.
+- **`strip_equation_number` & outer delimiter order**: Removed `\!` from the equation-number separator list so `y = f\!(1)` is never truncated, and fixed stripping order for trailing numbers outside `\[...\]` / `$$...$$`.
+- **Tests**: Added 6 P0 regression tests in `tests/test_eq2word.py` (22/22 passing).
+
 ## [1.1.1] - 2026-12-03
 
 ### Fixed

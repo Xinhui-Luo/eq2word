@@ -503,6 +503,235 @@ class TestEq2Word(unittest.TestCase):
         self.assertEqual(hkxb["font_zh"], "宋体")
         self.assertEqual(hkxb["font_size_pt"], 10.5)
 
+    def test_strip_eq_number_neg_thin_space_and_outer_delimiter_order(self):
+        # Negative thin space \! inside math (e.g. f\!(1)) must NOT strip (1)
+        self.assertEqual(eq2word.strip_equation_number(r"y = f\!(1)"), r"y = f\!(1)")
+        # Trailing equation numbers OUTSIDE \[...\] or $$...$$ must unwrap cleanly
+        self.assertEqual(eq2word.normalize_latex_for_pandoc(r"\[ E = mc^2 \] \quad (1)"), "E = mc^2")
+        self.assertEqual(eq2word.normalize_latex_for_pandoc(r"$$ E = mc^2 $$   (2.1)"), "E = mc^2")
+        self.assertEqual(eq2word.normalize_latex_for_pandoc(r"\[ E = mc^2 \quad (1) \]"), "E = mc^2")
+        self.assertEqual(eq2word.convert_to_word_latex(r"\[ E = mc^2 \] \quad (1)")[0], "E = mc^2")
+        self.assertEqual(
+            eq2word.convert_to_mathtype_tex(r"\[ E = mc^2 \] \quad (1)")[0],
+            "\\[\nE = mc^2\n\\]",
+        )
+
+    def test_mixed_markdown_single_pass_linebreaks_and_currency(self):
+        mixed = (
+            "It costs $5 and $10 total.\n\n"
+            "Price is $5 million ($approx) and $10 total, where $\\bm{x}_i = 1$.\n\n"
+            "$$\n"
+            "\\begin{align}\n"
+            "a &= 1 \\\\[6pt]\n"
+            "b &= 2 \\\\(c + d)\n"
+            "\\end{align}\n"
+            "$$\n\n"
+            "\\[ c = 3 \\]\n\n"
+            "\\begin{alignat*}{2}\n"
+            "u &= 1 & v &= 2\n"
+            "\\end{alignat*}\n\n"
+            "Inline paren \\( \\bm{z}_k \\) here.\n"
+        )
+        cleaned = eq2word._normalize_mixed_markdown(mixed, keep_number=False)
+        # Currency prose must stay untouched
+        self.assertIn("It costs $5 and $10 total.", cleaned)
+        self.assertIn("Price is $5 million ($approx) and $10 total, where $\\boldsymbol{x}_i = 1$.", cleaned)
+        # \\[6pt] and \\( inside $$...$$ must NOT be re-scanned or cross-matched with \[ c = 3 \]
+        self.assertIn(r"a &= 1 \\[6pt]", cleaned)
+        self.assertIn(r"b &= 2 \\(c + d)", cleaned)
+        self.assertIn("$$\nc = 3\n$$", cleaned)
+        # alignat* converts to aligned and inline \(...\) normalizes cleanly
+        self.assertIn(r"\begin{aligned}", cleaned)
+        self.assertIn(r"$\boldsymbol{z}_k$", cleaned)
+
+        pandoc = eq2word.find_pandoc()
+        if pandoc:
+            md_for_docx = (
+                "It costs $5 and $10 total.\n\n"
+                "$$\n\\begin{align}\na &= 1 \\\\[6pt]\nb &= 2\n\\end{align}\n$$\n\n"
+                "\\[ c = 3 \\]\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                out_docx = Path(td) / "mixed_currency.docx"
+                rep = eq2word.build_docx([], out_docx, pandoc, mixed_markdown=md_for_docx)
+                self.assertTrue(rep["valid"], f"Mixed build failed: {rep}")
+                self.assertEqual(rep["equation_count"], 2)
+                self.assertEqual(rep["leaked_latex"], [])
+                with zipfile.ZipFile(out_docx, "r") as zf:
+                    root = ET.fromstring(zf.read("word/document.xml"))
+                plain_text = "".join(wt.text or "" for wt in root.iter(f"{{{W_NS}}}t"))
+                self.assertIn("$5", plain_text)
+                self.assertIn("$10", plain_text)
+
+    def test_validate_docx_catches_leaked_begin_end_environments(self):
+        self.assertIsNotNone(eq2word._LEAK_PAT.search(r"\begin{align} x = 1 \end{align}"))
+        self.assertIsNotNone(eq2word._LEAK_PAT.search(r"\end{cases}"))
+        self.assertIsNotNone(eq2word._LEAK_PAT.search(r"\end{pmatrix}"))
+        self.assertIsNone(eq2word._LEAK_PAT.search(r"C:\beginning\ending\file.txt"))
+
+        for snippet in (r"\begin{align} x = 1 \end{align}", r"\begin{cases} 1 \\ 0 \end{cases}"):
+            with tempfile.TemporaryDirectory() as td:
+                leaked_docx = Path(td) / "leaked_env.docx"
+                leaked_xml = (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body>'
+                    f"<w:p><w:r><w:t>{snippet}</w:t></w:r>"
+                    "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"
+                    "</w:body></w:document>"
+                )
+                _make_minimal_docx(leaked_docx, leaked_xml)
+                rep = eq2word.validate_docx(leaked_docx)
+                self.assertFalse(rep["valid"], f"Expected invalid report for leaked {snippet!r}")
+                self.assertTrue(len(rep["leaked_latex"]) >= 1)
+
+    def test_utf8_bom_files_load_and_mixed_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            json_path = Path(td) / "bom_formulas.json"
+            json_path.write_text(json.dumps([{"latex": "E = mc^2"}, "a^2 + b^2 = c^2"]), encoding="utf-8-sig")
+            self.assertEqual(eq2word.load_formulas_from_file(json_path), ["E = mc^2", "a^2 + b^2 = c^2"])
+
+            txt_path = Path(td) / "bom_formulas.txt"
+            txt_path.write_text("$$E = mc^2$$\n\n$$y = kx + b$$\n", encoding="utf-8-sig")
+            loaded_txt = eq2word.load_formulas_from_file(txt_path)
+            self.assertEqual(loaded_txt, ["$$E = mc^2$$", "$$y = kx + b$$"])
+            self.assertFalse(loaded_txt[0].startswith("\ufeff"))
+
+            pandoc = eq2word.find_pandoc()
+            if pandoc:
+                md_path = Path(td) / "bom_mixed.md"
+                md_path.write_text("说明：$x = 1$\n\n$$y = 2$$\n", encoding="utf-8-sig")
+                out_docx = Path(td) / "bom_mixed.docx"
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "eq2word.py"),
+                        "--mixed",
+                        "--file",
+                        str(md_path),
+                        "-o",
+                        str(out_docx),
+                        "--json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                rep = json.loads(proc.stdout)
+                self.assertTrue(rep["valid"], f"BOM --mixed failed: {rep}")
+                self.assertEqual(rep["equation_count"], 2)
+                with zipfile.ZipFile(out_docx, "r") as zf:
+                    doc_xml = zf.read("word/document.xml").decode("utf-8")
+                self.assertNotIn("\ufeff", doc_xml)
+
+    def test_keep_number_preserves_tag_in_docx_and_mathml(self):
+        self.assertEqual(
+            eq2word.normalize_latex_for_pandoc(r"E = mc^2 \tag{3}", keep_number=True),
+            r"E = mc^2 \qquad (3)",
+        )
+        self.assertEqual(
+            eq2word.normalize_latex_for_pandoc(r"E = mc^2 \tag{\text{A.1}}", keep_number=True),
+            r"E = mc^2 \qquad (\text{A.1})",
+        )
+        self.assertEqual(
+            eq2word.normalize_latex_for_pandoc(r"E = mc^2 \tag*{[A.1]}", keep_number=True),
+            r"E = mc^2 \qquad [A.1]",
+        )
+        # word-latex and mathtype still behave cleanly when keep_number=True
+        wl_out, _ = eq2word.convert_to_word_latex(r"E = mc^2 \tag{3}", keep_number=True)
+        self.assertIn(r"\tag{3}", wl_out)
+        mt_out, _ = eq2word.convert_to_mathtype_tex(r"E = mc^2 \tag{3}", keep_number=True)
+        self.assertIn(r"\tag{3}", mt_out)
+
+        pandoc = eq2word.find_pandoc()
+        if not pandoc:
+            self.skipTest("pandoc not installed")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_docx = Path(td) / "keep_tag.docx"
+            rep = eq2word.build_docx(
+                [r"E = mc^2 \tag{3}"],
+                out_docx,
+                pandoc,
+                keep_number=True,
+            )
+            self.assertTrue(rep["valid"], f"keep_number docx failed: {rep}")
+            with zipfile.ZipFile(out_docx, "r") as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+            root = ET.fromstring(doc_xml.encode("utf-8"))
+            math_texts = [mt.text or "" for mt in root.iter(f"{{{M_NS}}}t")]
+            self.assertIn("3", math_texts, f"Expected tag '3' in OMML runs, got: {math_texts}")
+
+            out_docx_star = Path(td) / "keep_tag_star.docx"
+            rep_star = eq2word.build_docx(
+                [r"E = mc^2 \tag*{\text{A.1}}"],
+                out_docx_star,
+                pandoc,
+                keep_number=True,
+            )
+            self.assertTrue(rep_star["valid"], f"keep_number tag* docx failed: {rep_star}")
+            with zipfile.ZipFile(out_docx_star, "r") as zf:
+                star_root = ET.fromstring(zf.read("word/document.xml"))
+            star_math = "".join(mt.text or "" for mt in star_root.iter(f"{{{M_NS}}}t"))
+            self.assertIn("A.1", star_math)
+
+        mml = eq2word.latex_to_mathml(r"E = mc^2 \tag{3}", pandoc, keep_number=True)
+        self.assertIn("<mn>3</mn>", mml)
+
+    def test_windows_install_bat_delayed_expansion_regression(self):
+        bat_path = ROOT / "一键安装.bat"
+        raw_bytes = bat_path.read_bytes()
+        # Preserve Windows CRLF line endings
+        self.assertGreater(raw_bytes.count(b"\r\n"), 0)
+        self.assertEqual(raw_bytes.count(b"\n") - raw_bytes.count(b"\r\n"), 0)
+
+        content = raw_bytes.decode("utf-8")
+        self.assertIn("chcp 65001 >nul", content)
+        self.assertIn("enabledelayedexpansion", content.lower())
+        # winget install must be checked via !errorlevel! before printing success
+        winget_idx = content.lower().index("winget install")
+        after_winget = content[winget_idx:]
+        self.assertIn("if !errorlevel! equ 0", after_winget.lower())
+        self.assertIn("python.org/downloads", after_winget.lower())
+
+        # No unguarded %errorlevel% inside parenthesized blocks (or anywhere in the script)
+        paren_depth = 0
+        for line_no, raw_line in enumerate(content.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.upper().startswith("REM ") or stripped.startswith("::"):
+                continue
+            if paren_depth > 0:
+                self.assertNotIn(
+                    "%errorlevel%",
+                    stripped.lower(),
+                    f"Unguarded %errorlevel% inside parenthesized block at line {line_no}: {raw_line}",
+                )
+            # Under EnableDelayedExpansion, literal [!] in echo would be stripped/expanded by cmd.exe
+            if stripped.lower().startswith("echo "):
+                self.assertNotIn(
+                    "[!]",
+                    stripped,
+                    f"Unescaped [!] in echo under EnableDelayedExpansion at line {line_no}: {raw_line}",
+                )
+            # Track block parentheses outside quotes and caret escapes
+            in_quotes = False
+            i = 0
+            while i < len(stripped):
+                ch = stripped[i]
+                if ch == "^" and not in_quotes:
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_quotes = not in_quotes
+                elif not in_quotes:
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth = max(0, paren_depth - 1)
+                i += 1
+        self.assertEqual(paren_depth, 0, "Unbalanced parentheses in 一键安装.bat")
+        self.assertNotIn("%errorlevel%", content.lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

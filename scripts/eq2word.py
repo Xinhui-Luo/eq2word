@@ -190,6 +190,52 @@ def _strip_braced_command(src: str, cmd_regex: str) -> str:
     return "".join(out)
 
 
+def _replace_tag_commands_for_pandoc(src: str) -> str:
+    """
+    Convert \\tag{X} -> \\qquad (X) and \\tag*{X} -> \\qquad X (with balanced braces)
+    so Pandoc texmath preserves equation numbers when keep_number=True.
+    """
+    pat = re.compile(r"\\tag(\*?)(?![A-Za-z])")
+    out: List[str] = []
+    pos = 0
+    while True:
+        m = pat.search(src, pos)
+        if not m:
+            out.append(src[pos:])
+            break
+        prefix_chunk = src[pos : m.start()]
+        out.append(prefix_chunk)
+        is_starred = m.group(1) == "*"
+        brace_start = m.end()
+        while brace_start < len(src) and src[brace_start].isspace():
+            brace_start += 1
+        braced = _read_braced_group(src, brace_start)
+        if braced is not None:
+            inner = braced[0].strip()
+            next_pos = braced[1]
+            if inner:
+                prev_text = "".join(out)
+                lead = "" if (not prev_text or prev_text[-1].isspace()) else " "
+                if is_starred:
+                    trail = (
+                        " "
+                        if (
+                            inner[-1].isalpha()
+                            and next_pos < len(src)
+                            and src[next_pos].isalpha()
+                        )
+                        else ""
+                    )
+                    out.append(f"{lead}\\qquad {inner}{trail}")
+                else:
+                    out.append(f"{lead}\\qquad ({inner})")
+            pos = next_pos
+        else:
+            out.append(src[m.start() : m.end()])
+            pos = m.end()
+    return "".join(out)
+
+
 def strip_outer_delimiters(latex: str) -> str:
     """Remove outer $, $$, \\[...\\], \\(...\\), or equation/subequations environments."""
     s = latex.strip()
@@ -226,8 +272,9 @@ def strip_equation_number(latex: str) -> str:
     s = _strip_braced_command(s, r"\\l?eqno(?![A-Za-z])")
     s = re.sub(r"\\l?eqno(?![A-Za-z])\s*(?:\([^()]*\)|\[[^\[\]]*\])", "", s)
     # Remove trailing standalone number after explicit spacing: e.g. \quad (1), \qquad (2.1a),   （3）
+    # Note: do NOT match negative thin space \! (used inside math like f\!(1))
     s = re.sub(
-        r"(?:\s*\\(?:q?quad|hfill|enspace|,|;|!|hspace\{[^{}]*\})\s*|\s{2,})"
+        r"(?:\s*\\(?:q?quad|hfill|enspace|,|;|hspace\{[^{}]*\})\s*|\s{2,})"
         r"(?:[\(（\[]\s*[A-Za-z]?\d+(?:[.\-]\d+)*[a-zA-Z]?\s*[\)）\]])\s*$",
         "",
         s,
@@ -235,11 +282,22 @@ def strip_equation_number(latex: str) -> str:
     return s.strip()
 
 
+def _prepare_formula_body(latex: str, keep_number: bool = False) -> str:
+    """Strip outer delimiters and (unless keep_number) equation numbers outside or inside them."""
+    if keep_number:
+        return strip_outer_delimiters(latex)
+    s = strip_equation_number(latex)
+    s = strip_outer_delimiters(s)
+    s = strip_equation_number(s)
+    s = strip_outer_delimiters(s)
+    return s
+
+
 def normalize_latex_for_pandoc(latex: str, keep_number: bool = False) -> str:
     """Clean LaTeX so Pandoc texmath converts it cleanly into native OMML / MathML."""
-    s = strip_outer_delimiters(latex)
-    if not keep_number:
-        s = strip_equation_number(s)
+    s = _prepare_formula_body(latex, keep_number=keep_number)
+    if keep_number:
+        s = _replace_tag_commands_for_pandoc(s)
 
     # Strip subequations wrappers if nested
     s = re.sub(r"\\(?:begin|end)\{subequations\}", "", s)
@@ -287,39 +345,58 @@ def normalize_latex_for_pandoc(latex: str, keep_number: bool = False) -> str:
     return s.strip()
 
 
+_MIXED_MATH_PAT = re.compile(
+    r"(?<!\\)\$\$(?P<disp_dd>.*?)\$\$"
+    r"|(?<!\\)\\\[(?P<disp_brack>.*?)(?<!\\)\\\]"
+    r"|(?P<disp_env>\\begin\{(?P<env>(?:equation|alignat|align|gather|multline|flalign|eqnarray)\*?)\}.*?\\end\{(?P=env)\})"
+    r"|(?<!\\)\\\((?P<inl_paren>.+?)(?<!\\)\\\)"
+    r"|(?<!\\)(?<!\$)\$(?!\$)(?!\s)(?P<inl_dollar>(?:\\\$|[^\n$])+?)(?<!\s)(?<!\\)\$(?!\$)(?!\d)",
+    flags=re.DOTALL,
+)
+_CURRENCY_PROSE_START_PAT = re.compile(r"^\d+(?:[.,]\d+)*\s+(?:[a-z]{2,}|a\s+[a-z]{2,})\b")
+_MATH_OPERATOR_PAT = re.compile(r"[=+\-^_\\<>*/]")
+
+
 def _normalize_mixed_markdown(md: str, keep_number: bool = False) -> str:
     """
-    Normalize LaTeX inside $$...$$, \\[...\\], \\(...\\), and $...$ math segments of a mixed Markdown document
-    while preserving prose and fenced/inline code blocks untouched.
+    Normalize LaTeX inside $$...$$, \\[...\\], standalone display environments, \\(...\\), and $...$
+    math segments of a mixed Markdown document in a single pass while preserving prose, currency,
+    and fenced/inline code blocks untouched.
     """
     # Tokenize code blocks first so we never mutate code snippets
     code_pat = re.compile(r"(```.*?```|`[^`\n]+`)", flags=re.DOTALL)
     parts = code_pat.split(md)
 
-    def _clean_display(m: re.Match) -> str:
-        inner = normalize_latex_for_pandoc(m.group(1), keep_number=keep_number)
-        return f"$$\n{inner}\n$$"
-
-    def _clean_inline(m: re.Match) -> str:
-        inner = normalize_latex_for_pandoc(m.group(1), keep_number=keep_number)
-        return f"${inner}$"
+    def _replace_math(m: re.Match) -> str:
+        if m.group("disp_dd") is not None:
+            raw = m.group("disp_dd")
+            if not raw.strip():
+                return m.group(0)
+            inner = normalize_latex_for_pandoc(raw, keep_number=keep_number)
+            return f"$$\n{inner}\n$$"
+        if m.group("disp_brack") is not None:
+            raw = m.group("disp_brack")
+            if not raw.strip():
+                return m.group(0)
+            inner = normalize_latex_for_pandoc(raw, keep_number=keep_number)
+            return f"$$\n{inner}\n$$"
+        if m.group("disp_env") is not None:
+            inner = normalize_latex_for_pandoc(m.group("disp_env"), keep_number=keep_number)
+            return f"$$\n{inner}\n$$"
+        if m.group("inl_paren") is not None:
+            inner = normalize_latex_for_pandoc(m.group("inl_paren"), keep_number=keep_number)
+            return f"${inner}$"
+        raw_inline = m.group("inl_dollar")
+        if raw_inline is not None:
+            # Guard against currency prose like "$5 and ...$" with no math operators
+            if _CURRENCY_PROSE_START_PAT.match(raw_inline) and not _MATH_OPERATOR_PAT.search(raw_inline):
+                return m.group(0)
+            inner = normalize_latex_for_pandoc(raw_inline, keep_number=keep_number)
+            return f"${inner}$"
+        return m.group(0)
 
     for idx in range(0, len(parts), 2):
-        seg = parts[idx]
-        # Display math: $$...$$ and \[...\]
-        seg = re.sub(r"\$\$(.*?)\$\$", _clean_display, seg, flags=re.DOTALL)
-        seg = re.sub(r"\\\[(.*?)\\\]", _clean_display, seg, flags=re.DOTALL)
-        # Standalone LaTeX display environments outside $$...$$
-        seg = re.sub(
-            r"(\\begin\{(?:equation\*?|align\*?|gather\*?|multline\*?|eqnarray\*?|flalign\*?)\}.*?\\end\{(?:equation\*?|align\*?|gather\*?|multline\*?|eqnarray\*?|flalign\*?)\})",
-            lambda m: f"$$\n{normalize_latex_for_pandoc(m.group(1), keep_number=keep_number)}\n$$",
-            seg,
-            flags=re.DOTALL,
-        )
-        # Inline math: $...$ (single line, non-empty, not preceded/followed by $) and \(...\)
-        seg = re.sub(r"(?<!\\)(?<!\$)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)", _clean_inline, seg)
-        seg = re.sub(r"\\\((.+?)\\\)", _clean_inline, seg, flags=re.DOTALL)
-        parts[idx] = seg
+        parts[idx] = _MIXED_MATH_PAT.sub(_replace_math, parts[idx])
 
     return "".join(parts)
 
@@ -330,9 +407,7 @@ def convert_to_word_latex(latex: str, keep_number: bool = False) -> Tuple[str, L
     Returns (cleaned_latex, warnings).
     """
     warnings: List[str] = []
-    s = strip_outer_delimiters(latex)
-    if not keep_number:
-        s = strip_equation_number(s)
+    s = _prepare_formula_body(latex, keep_number=keep_number)
 
     # Strip unsupported display directives
     s = re.sub(r"\\(displaystyle|textstyle|scriptstyle|scriptscriptstyle)(?![A-Za-z])", "", s)
@@ -390,9 +465,7 @@ def convert_to_mathtype_tex(latex: str, keep_number: bool = False, inline: bool 
     Returns (wrapped_tex, warnings).
     """
     warnings: List[str] = []
-    s = strip_outer_delimiters(latex)
-    if not keep_number:
-        s = strip_equation_number(s)
+    s = _prepare_formula_body(latex, keep_number=keep_number)
 
     s = re.sub(r"\\(dfrac|tfrac)(?![A-Za-z])", r"\\frac", s)
     s = re.sub(r"\\bm(?![A-Za-z])", r"\\mathbf", s)
@@ -903,6 +976,15 @@ def append_docx_body(
     return backup_path
 
 
+_LEAK_PAT = re.compile(
+    r"(\$\$|"
+    r"\\(?:begin|end)\{|"
+    r"\\(?:frac|dfrac|tfrac|sum|int|prod|lim|sqrt|partial|nabla|"
+    r"alpha|beta|gamma|delta|theta|lambda|sigma|omega|epsilon|varepsilon|"
+    r"mathbb|mathcal|mathbf|boldsymbol|bm|mathrm|operatorname|left|right)(?![A-Za-z]))"
+)
+
+
 def validate_docx(
     docx_path: Path,
     expected_half_points: int = 24,
@@ -959,15 +1041,9 @@ def validate_docx(
         # Detect leaked raw LaTeX in plain text runs <w:t> (use (?![A-Za-z]) so \sum_{i=1} and \alpha_i are caught!)
         if check_leaks:
             leaks: List[str] = []
-            leak_pat = re.compile(
-                r"(\$\$|"
-                r"\\(?:frac|dfrac|tfrac|sum|int|prod|lim|sqrt|partial|nabla|begin\{|end\{|"
-                r"alpha|beta|gamma|delta|theta|lambda|sigma|omega|epsilon|varepsilon|"
-                r"mathbb|mathcal|mathbf|boldsymbol|bm|mathrm|operatorname|left|right)(?![A-Za-z]))"
-            )
             for wt in doc_root.iter(_w("t")):
                 txt = wt.text or ""
-                if leak_pat.search(txt):
+                if _LEAK_PAT.search(txt):
                     leaks.append(txt[:80])
             report["leaked_latex"] = leaks
             if leaks:
@@ -1131,7 +1207,7 @@ def copy_to_clipboard(text: str) -> Tuple[bool, str]:
 
 def load_formulas_from_file(path: Path) -> List[str]:
     """Load formulas from a JSON array, JSON object list, or blank-line / line-separated text file."""
-    raw = path.read_text(encoding="utf-8").strip()
+    raw = path.read_text(encoding="utf-8-sig").strip()
     if not raw:
         return []
     if path.suffix.lower() == ".json":
@@ -1246,14 +1322,14 @@ def main() -> int:
     if args.mixed:
         if not args.file:
             parser.error("--mixed requires --file pointing to a Markdown file.")
-        mixed_md = args.file.read_text(encoding="utf-8")
+        mixed_md = args.file.read_text(encoding="utf-8-sig")
     else:
         if args.latex:
             formulas.extend(args.latex)
         if args.file:
             formulas.extend(load_formulas_from_file(args.file))
         if not formulas and not sys.stdin.isatty():
-            stdin_data = sys.stdin.read().strip()
+            stdin_data = sys.stdin.read().lstrip("\ufeff").strip()
             if stdin_data:
                 formulas.append(stdin_data)
 
