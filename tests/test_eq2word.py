@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -731,6 +732,427 @@ class TestEq2Word(unittest.TestCase):
                 i += 1
         self.assertEqual(paren_depth, 0, "Unbalanced parentheses in 一键安装.bat")
         self.assertNotIn("%errorlevel%", content.lower())
+
+    def test_omml_textit_xml_space_preserve_and_rprdefault_order(self):
+        # 1. \textit{foo} emits <m:nor/> + <m:sty m:val="i"/>; tnr-smart must keep <w:i/>
+        # 2. <m:t> starting/ending with whitespace must receive xml:space="preserve"
+        sample_doc = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body><w:p><m:oMath>'
+            '<m:r><m:rPr><m:nor/><m:sty m:val="i"/></m:rPr><m:t>foo</m:t></m:r>'
+            '<m:r><m:rPr><m:nor/><m:sty m:val="p"/></m:rPr><m:t>其中 </m:t></m:r>'
+            '<m:r><m:t> x</m:t></m:r>'
+            '<m:r><m:t>y</m:t></m:r>'
+            "</m:oMath></w:p></w:body></w:document>"
+        )
+        patched_doc = eq2word._patch_document_xml(
+            sample_doc.encode("utf-8"), "Times New Roman", "宋体", 24, "tnr-smart"
+        )
+        root = ET.fromstring(patched_doc)
+        xml_space_attr = f"{{{eq2word.XML_NS}}}space"
+        runs_by_text = {}
+        for mr in root.iter(f"{{{M_NS}}}r"):
+            mt = mr.find(f"{{{M_NS}}}t")
+            runs_by_text[mt.text] = (mr, mt)
+
+        foo_mr, foo_mt = runs_by_text["foo"]
+        self.assertIsNotNone(
+            foo_mr.find(f"{{{W_NS}}}rPr/{{{W_NS}}}i"),
+            r"\textit{foo} must keep <w:i/> in tnr-smart mode",
+        )
+        self.assertIsNone(foo_mt.get(xml_space_attr))
+
+        zh_mr, zh_mt = runs_by_text["其中 "]
+        self.assertIsNone(zh_mr.find(f"{{{W_NS}}}rPr/{{{W_NS}}}i"))
+        self.assertEqual(zh_mt.get(xml_space_attr), "preserve")
+
+        _, lead_mt = runs_by_text[" x"]
+        self.assertEqual(lead_mt.get(xml_space_attr), "preserve")
+        _, plain_mt = runs_by_text["y"]
+        self.assertIsNone(plain_mt.get(xml_space_attr))
+
+        # 3. _patch_styles_xml must insert newly created <w:rPrDefault> at index 0 before <w:pPrDefault>
+        styles_in = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:styles xmlns:w="{W_NS}">'
+            "<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>"
+            '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr/></w:style>'
+            "</w:styles>"
+        )
+        patched_styles = eq2word._patch_styles_xml(styles_in.encode("utf-8"), "Times New Roman", "宋体", 24)
+        sroot = ET.fromstring(patched_styles)
+        dd = sroot.find(f"{{{W_NS}}}docDefaults")
+        dd_tags = [eq2word._local_name(c.tag) for c in list(dd)]
+        self.assertEqual(dd_tags[0], "rPrDefault")
+        self.assertLess(dd_tags.index("rPrDefault"), dd_tags.index("pPrDefault"))
+
+        # 4. End-to-end Pandoc check for \textit{foo} + \text{其中 } x
+        pandoc = eq2word.find_pandoc()
+        if pandoc:
+            with tempfile.TemporaryDirectory() as td:
+                out_docx = Path(td) / "textit_space.docx"
+                rep = eq2word.build_docx([r"\textit{foo} + \text{其中 } x"], out_docx, pandoc)
+                self.assertTrue(rep["valid"], f"build_docx failed: {rep}")
+                with zipfile.ZipFile(out_docx, "r") as zf:
+                    doc_xml_str = zf.read("word/document.xml").decode("utf-8")
+                self.assertIn('xml:space="preserve">其中 </m:t>', doc_xml_str)
+                droot = ET.fromstring(doc_xml_str.encode("utf-8"))
+                found_foo_italic = False
+                for mr in droot.iter(f"{{{M_NS}}}r"):
+                    mt = mr.find(f"{{{M_NS}}}t")
+                    if mt is not None and mt.text == "foo":
+                        found_foo_italic = mr.find(f"{{{W_NS}}}rPr/{{{W_NS}}}i") is not None
+                self.assertTrue(found_foo_italic, r"End-to-end \textit{foo} must have <w:i/>")
+
+    def test_append_docx_large_sectpr_and_local_xmlns_m(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "large_sectpr.docx"
+            source = Path(td) / "src.docx"
+            # >5000-byte <w:sectPr> and xmlns:m declared ONLY on a local child element (NOT on <w:document>)
+            big_sect_children = "".join(
+                f'<w:headerReference w:type="default" w:id="rId{i}"/>' for i in range(120)
+            )
+            self.assertGreater(len(big_sect_children), 5000)
+            target_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}">'
+                "<w:body>"
+                f'<w:p><w:pPr><w:sectPr/></w:pPr><m:oMath xmlns:m="{M_NS}"><m:r><m:t>a</m:t></m:r></m:oMath></w:p>'
+                f"<w:sectPr>{big_sect_children}</w:sectPr>"
+                "</w:body></w:document>"
+            )
+            source_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}" xmlns:m="{M_NS}"><w:body>'
+                "<w:p><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></w:p>"
+                "<w:sectPr/>"
+                "</w:body></w:document>"
+            )
+            _make_minimal_docx(target, target_xml)
+            _make_minimal_docx(source, source_xml)
+
+            eq2word.append_docx_body(target, source, backup=False)
+            with zipfile.ZipFile(target, "r") as zf:
+                merged = zf.read("word/document.xml").decode("utf-8")
+
+            # Root <w:document ...> opening tag must now declare xmlns:m
+            doc_open = merged[: merged.index(">") + 1]
+            if doc_open.startswith("<?"):
+                second_gt = merged.index(">", len(doc_open))
+                doc_open = merged[len(doc_open) : second_gt + 1]
+            self.assertIn(f'xmlns:m="{M_NS}"', doc_open)
+            # Appended equation must appear before the >5000-byte top-level <w:sectPr>
+            top_sect_pos = merged.index(f"<w:sectPr>{big_sect_children[:30]}")
+            appended_pos = merged.index("E=mc^2")
+            self.assertLess(appended_pos, top_sect_pos)
+            # Must parse cleanly as valid XML with both oMath nodes
+            root = ET.fromstring(merged.encode("utf-8"))
+            self.assertEqual(len(list(root.iter(f"{{{M_NS}}}oMath"))), 2)
+
+            # Also verify a doc with ONLY paragraph-level <w:pPr><w:sectPr/></w:pPr> appends before </w:body>
+            target_no_top = Path(td) / "no_top_sectpr.docx"
+            target_no_top_xml = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:document xmlns:w="{W_NS}"><w:body>'
+                "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>intro</w:t></w:r></w:p>"
+                "</w:body></w:document>"
+            )
+            _make_minimal_docx(target_no_top, target_no_top_xml)
+            eq2word.append_docx_body(target_no_top, source, backup=False)
+            with zipfile.ZipFile(target_no_top, "r") as zf:
+                merged2 = zf.read("word/document.xml").decode("utf-8")
+            self.assertGreater(merged2.index("E=mc^2"), merged2.index("</w:p>"))
+            ET.fromstring(merged2.encode("utf-8"))
+
+    def test_journal_cli_errors_json_output_and_env_override(self):
+        # 1. JOURNAL_PRESETS_DIR switching in same process (verifies no sys.modules cache bug) + null font_zh
+        with tempfile.TemporaryDirectory() as td:
+            repo1 = Path(td) / "jp1"
+            repo2 = Path(td) / "jp2"
+            for repo, jid, size_pt in ((repo1, "custom-alpha", 9.5), (repo2, "custom-beta", 11.0)):
+                (repo / "scripts").mkdir(parents=True, exist_ok=True)
+                (repo / "scripts" / "resolve_preset.py").write_text(
+                    "def find_preset(q):\n"
+                    f"    if q == {jid!r}:\n"
+                    f"        return {{'id': {jid!r}, 'equation': {{'font_en': None, 'font_zh': None, 'font_size_pt': {size_pt}}}}}\n"
+                    "    raise KeyError(f'Not found: {q}')\n",
+                    encoding="utf-8",
+                )
+            with mock.patch.dict(os.environ, {"JOURNAL_PRESETS_DIR": str(repo1)}):
+                p1 = eq2word.resolve_journal_equation_preset("custom-alpha")
+                self.assertEqual(p1["id"], "custom-alpha")
+                self.assertEqual(p1["font_en"], "Times New Roman")
+                self.assertEqual(p1["font_zh"], "宋体")
+                self.assertEqual(p1["font_size_pt"], 9.5)
+            with mock.patch.dict(os.environ, {"JOURNAL_PRESETS_DIR": str(repo2)}):
+                p2 = eq2word.resolve_journal_equation_preset("custom-beta")
+                self.assertEqual(p2["id"], "custom-beta")
+                self.assertEqual(p2["font_size_pt"], 11.0)
+
+        # 2. Expanded built-in fallback aliases when journal-presets repo is unavailable
+        with mock.patch.object(eq2word, "find_journal_presets_repo", return_value=None):
+            expected_aliases = {
+                "JGCD": "aiaa-jgcd",
+                "TRO": "ieee-tro",
+                "TAC": "ieee-tac",
+                "HKXB": "hkxb-cn",
+                "航空学报": "hkxb-cn",
+                "自动化学报": "aas-cn",
+                "thesis": "cn-thesis-default",
+                "cn-thesis": "cn-thesis-default",
+            }
+            for alias, canonical in expected_aliases.items():
+                resolved = eq2word.resolve_journal_equation_preset(alias)
+                self.assertEqual(resolved["id"], canonical, f"Alias {alias!r} failed")
+
+        # 3. CLI --journal unknown preset: exit code 1 + clean JSON error / clean stderr
+        proc_json = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "eq2word.py"),
+                "--format",
+                "word-latex",
+                "--journal",
+                "nonexistent-journal-xyz",
+                "--latex",
+                "E = mc^2",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc_json.returncode, 1)
+        err_obj = json.loads(proc_json.stdout)
+        self.assertIn("error", err_obj)
+        self.assertIn("nonexistent-journal-xyz", err_obj["error"])
+
+        proc_text = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "eq2word.py"),
+                "--format",
+                "word-latex",
+                "--journal",
+                "nonexistent-journal-xyz",
+                "--latex",
+                "E = mc^2",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc_text.returncode, 1)
+        self.assertIn("[ERROR]", proc_text.stderr)
+        self.assertNotIn("Traceback", proc_text.stderr)
+
+        # 4. CLI --journal success includes resolved journal_preset ID in JSON and text outputs
+        proc_wl = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "eq2word.py"),
+                "--format",
+                "word-latex",
+                "--journal",
+                "TRO",
+                "--latex",
+                "E = mc^2",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        wl_data = json.loads(proc_wl.stdout)
+        self.assertEqual(wl_data["journal_preset"], "ieee-tro")
+
+        pandoc = eq2word.find_pandoc()
+        if pandoc:
+            with tempfile.TemporaryDirectory() as td:
+                out_docx = Path(td) / "tro.docx"
+                proc_dx_json = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "eq2word.py"),
+                        "--format",
+                        "docx",
+                        "--journal",
+                        "JGCD",
+                        "--latex",
+                        "E = mc^2",
+                        "-o",
+                        str(out_docx),
+                        "--json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                dx_data = json.loads(proc_dx_json.stdout)
+                self.assertTrue(dx_data["valid"])
+                self.assertEqual(dx_data["journal_preset"], "aiaa-jgcd")
+
+                proc_dx_txt = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "eq2word.py"),
+                        "--format",
+                        "docx",
+                        "--journal",
+                        "JGCD",
+                        "--latex",
+                        "E = mc^2",
+                        "-o",
+                        str(out_docx),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                self.assertIn("aiaa-jgcd", proc_dx_txt.stdout)
+
+    def test_mathtype_preserves_text_spaces_and_clipboard_skips_invalid_docx(self):
+        mt_out, _ = eq2word.convert_to_mathtype_tex(r"\text{if } x > 0 + \text{max}")
+        self.assertIn(r"\text{if }", mt_out)
+        self.assertIn(r"\mathrm{max}", mt_out)
+
+        fake_report = {
+            "valid": False,
+            "path": "bad.docx",
+            "equation_count": 0,
+            "tnr_run_count": 0,
+            "sized_run_count": 0,
+            "leaked_latex": [r"\bad"],
+            "errors": ["validation failed"],
+        }
+        import io
+
+        buf = io.StringIO()
+        with mock.patch.object(eq2word, "build_docx", return_value=fake_report), mock.patch.object(
+            eq2word, "copy_to_clipboard"
+        ) as mock_clip, mock.patch.object(
+            sys, "argv", ["eq2word.py", "--format", "docx", "--latex", "x=1", "--clipboard", "--json"]
+        ), mock.patch.object(sys, "stdout", buf):
+            rc = eq2word.main()
+            self.assertEqual(rc, 2)
+            mock_clip.assert_not_called()
+        clip_rep = json.loads(buf.getvalue())
+        self.assertFalse(clip_rep["valid"])
+        self.assertFalse(clip_rep["clipboard"]["ok"])
+
+    def test_extract_paper_eq_batch2_regressions(self):
+        # 1. parse_eq_spec: parenthesized chapter-hyphen "(2-3)" vs ranges "2-3" / "3, 6-8" / "(2)-(5)"
+        self.assertEqual(extract_paper_eq.parse_eq_spec("(2-3)"), ["2-3"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("（2-3）"), ["2-3"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("式 (2-3)"), ["2-3"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("(2-1)-(2-3)"), ["2-1", "2-2", "2-3"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("2-3"), ["2", "3"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("3, 6-8"), ["3", "6", "7", "8"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("公式 (2)-(5)"), ["2", "3", "4", "5"])
+        self.assertEqual(extract_paper_eq.parse_eq_spec("(2-3), 5-7"), ["2-3", "5", "6", "7"])
+
+        # 2. Even-backslash \\% comment stripping vs odd-backslash \% literal percent
+        stripped = extract_paper_eq._strip_tex_comments(
+            "a &= b \\\\% trailing comment with \\end{align}\n"
+            "c &= 50\\% + d \\\\\\% 20\\% literal\n"
+        )
+        self.assertIn("a &= b \\\\", stripped)
+        self.assertNotIn("trailing comment", stripped)
+        self.assertIn(r"50\%", stripped)
+        self.assertIn(r"\\\% 20\% literal", stripped)
+
+        # 3. Leading {a+b}=c in equation, alignat {2}, \section[Short]{Long}, \chapter[Short]{Long},
+        #    and \nonumber / \notag accumulation in multi-line align
+        tex_src = r"""
+\documentclass{book}
+\numberwithin{equation}{section}
+\begin{document}
+\chapter[Short Ch]{Long Chapter Title}
+\section[Short Sec 1]{Long Section One}
+\begin{equation}{a+b}=c\end{equation}
+\begin{alignat}{2}
+  u &= 1 & v &= 2
+\end{alignat}
+\section[Short Sec 2]{Long Section Two}
+\begin{align}
+  L(\theta) &= \sum_{i=1}^N \ell_i \nonumber \\% comment must not break align
+            &\quad + \lambda \|\theta\|_2^2 \notag \\
+            &\quad + \mu \|\theta\|_1 \label{eq:reg}
+\end{align}
+\end{document}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            tex_file = Path(td) / "batch2.tex"
+            tex_file.write_text(tex_src, encoding="utf-8")
+            res = extract_paper_eq.extract_from_tex(tex_file, ["1.1", "1.2", "2.1"])
+            self.assertEqual(res["missing"], [])
+            by_num = {m["number"]: m["latex"] for m in res["matched"]}
+            self.assertEqual(by_num["1.1"], "{a+b}=c")
+            self.assertEqual(by_num["1.2"], "u &= 1 & v &= 2")
+            self.assertIn(r"\begin{aligned}", by_num["2.1"])
+            self.assertIn(r"L(\theta) &= \sum_{i=1}^N \ell_i", by_num["2.1"])
+            self.assertIn(r"\lambda \|\theta\|_2^2", by_num["2.1"])
+            self.assertIn(r"\mu \|\theta\|_1", by_num["2.1"])
+            self.assertNotIn("comment must not break", by_num["2.1"])
+
+        # Chapter numbering with \chapter[Short]{Long}
+        book_tex = r"""
+\documentclass{book}
+\begin{document}
+\chapter[Ch 1]{First Chapter}
+\begin{equation} x = 1 \end{equation}
+\chapter[Ch 2]{Second Chapter}
+\begin{equation} y = 2 \end{equation}
+\end{document}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            book_file = Path(td) / "book.tex"
+            book_file.write_text(book_tex, encoding="utf-8")
+            bres = extract_paper_eq.extract_from_tex(book_file, ["1.1", "2.1"])
+            self.assertEqual(bres["numbering_scheme"], "chapter")
+            self.assertEqual(bres["missing"], [])
+
+        # 4. _maybe_reexec_in_venv safely returns None on OSError
+        with tempfile.TemporaryDirectory() as td:
+            fake_vp = Path(td) / "python"
+            fake_vp.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(
+                extract_paper_eq, "_can_import_pymupdf", return_value=False
+            ), mock.patch.object(
+                extract_paper_eq, "_venv_python", return_value=fake_vp
+            ), mock.patch.object(
+                extract_paper_eq.subprocess, "run", side_effect=OSError("bad binary")
+            ):
+                os.environ.pop("EQ2WORD_IN_VENV", None)
+                self.assertIsNone(extract_paper_eq._maybe_reexec_in_venv())
+
+    def test_auto_setup_dry_run_and_check_env_linux_hint(self):
+        import auto_setup
+        import check_env
+
+        with tempfile.TemporaryDirectory() as td:
+            real_dir = Path(td) / "existing_eq2word"
+            real_dir.mkdir()
+            ok, msg = auto_setup._link_or_copy_skill(real_dir, dry_run=True)
+            self.assertTrue(ok)
+            self.assertIn("实体文件夹", msg)
+            self.assertNotIn("将链接至", msg)
+
+        with mock.patch.object(check_env.platform, "system", return_value="Linux"), mock.patch.object(
+            check_env, "find_pandoc", return_value=None
+        ), mock.patch.object(check_env.sys, "argv", ["check_env.py", "--json"]):
+            import io
+            buf = io.StringIO()
+            with mock.patch.object(sys, "stdout", buf):
+                check_env.main()
+            rep = json.loads(buf.getvalue())
+            hints_text = " ".join(rep["install_hints"])
+            self.assertIn("apt", hints_text)
+            self.assertIn("dnf", hints_text)
+            self.assertNotIn("brew", hints_text)
 
 
 if __name__ == "__main__":

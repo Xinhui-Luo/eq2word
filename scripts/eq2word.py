@@ -14,6 +14,7 @@ Works on Windows and macOS using Python 3 standard library (+ Pandoc when genera
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import platform
@@ -26,6 +27,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Ensure UTF-8 stdout/stderr on Windows consoles
 for _stream in (sys.stdout, sys.stderr):
@@ -476,13 +479,16 @@ def convert_to_mathtype_tex(latex: str, keep_number: bool = False, inline: bool 
     s = re.sub(r"\\operatorname\*?\{([^{}]*)\}", r"\\mathrm{\1}", s)
     s = re.sub(r"\\displaystyle(?![A-Za-z])", "", s)
 
-    # MathType Toggle TeX prefers \mathrm over \text for ASCII
+    # MathType Toggle TeX prefers \mathrm over \text for simple ASCII identifiers,
+    # but keep \text{...} intact when it contains spaces or non-ASCII (consistent with word-latex).
     def _text_to_rm(m: re.Match) -> str:
         inner = m.group(1)
         if re.search(r"[\u4e00-\u9fff]", inner):
             warnings.append("公式内含中文字符，MathType 的 Alt+\\ 转换对中文支持较弱，建议切回 docx 格式或在 MathType 内手动输入中文。")
             return m.group(0)
-        return rf"\mathrm{{{inner}}}"
+        if re.fullmatch(r"[A-Za-z0-9._\-]+", inner):
+            return rf"\mathrm{{{inner}}}"
+        return m.group(0)
     s = re.sub(r"\\text\{([^{}]*)\}", _text_to_rm, s)
 
     # Convert align/aligned -> aligned with warning
@@ -706,7 +712,8 @@ def _patch_styles_xml(xml_bytes: bytes, font_name: str, east_asia: str, half_poi
         root.insert(0, doc_defaults)
     rpr_default = doc_defaults.find(_w("rPrDefault"))
     if rpr_default is None:
-        rpr_default = ET.SubElement(doc_defaults, _w("rPrDefault"))
+        rpr_default = ET.Element(_w("rPrDefault"))
+        doc_defaults.insert(0, rpr_default)
     rpr = rpr_default.find(_w("rPr"))
     if rpr is None:
         rpr = ET.SubElement(rpr_default, _w("rPr"))
@@ -800,10 +807,10 @@ def _patch_document_xml(
             elif sty_val == "bi":
                 bold = True
                 italic = True
-            elif sty_val == "p" or has_nor:
-                pass
             elif sty_val == "i":
                 italic = True
+            elif sty_val == "p" or has_nor:
+                pass
             else:
                 # No explicit m:sty -> default math italics for Latin / lowercase Greek variables
                 italic = _should_italicize_default(text)
@@ -842,6 +849,12 @@ def _patch_document_xml(
         # Insert <w:rPr> immediately after <m:rPr> (or at index 0 if no <m:rPr>)
         insert_idx = 1 if mr.find(_m("rPr")) is not None else 0
         mr.insert(insert_idx, new_wrpr)
+
+    # Preserve leading/trailing whitespace on OMML text nodes (e.g. \text{其中 } x)
+    for mt in root.iter(_m("t")):
+        mt_text = mt.text or ""
+        if mt_text and (mt_text[0].isspace() or mt_text[-1].isspace()):
+            mt.set(f"{{{XML_NS}}}space", "preserve")
 
     # 4. Patch <m:ctrlPr> (controls stretchy delimiters, fraction bars, radicals, n-ary ops).
     # In tnr-smart / cambria modes, preserve Cambria Math font metrics and only unify size!
@@ -894,6 +907,55 @@ def _serialize_body_fragment(el: ET.Element) -> str:
     return raw
 
 
+_XML_TOKEN_PAT = re.compile(
+    r"<!--.*?-->"
+    r"|<!\[CDATA\[.*?\]\]>"
+    r"|<\?.*?\?>"
+    r"|</(?P<close>[A-Za-z_][\w.\-:]*)\s*>"
+    r"|<(?P<open>[A-Za-z_][\w.\-:]*)(?:[^\"'>/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>",
+    flags=re.DOTALL,
+)
+
+
+def _find_body_insert_offset(doc_str: str) -> int:
+    """
+    Scan <w:body> depth cleanly to return the byte/char offset right before its final
+    top-level <w:sectPr> (regardless of size), or before </w:body> if none exists.
+    Ignores comments, CDATA, PIs, and nested <w:pPr><w:sectPr> elements.
+    """
+    in_body = False
+    depth = 0
+    last_top_sectpr_start: Optional[int] = None
+    body_close_start: Optional[int] = None
+
+    for m in _XML_TOKEN_PAT.finditer(doc_str):
+        open_name = m.group("open")
+        close_name = m.group("close")
+        if not in_body:
+            if open_name == "w:body" and not m.group("self"):
+                in_body = True
+                depth = 0
+            continue
+        if close_name:
+            if depth == 0 and close_name == "w:body":
+                body_close_start = m.start()
+                break
+            depth = max(0, depth - 1)
+        elif open_name:
+            is_self = bool(m.group("self"))
+            if depth == 0:
+                if open_name == "w:sectPr":
+                    last_top_sectpr_start = m.start()
+                else:
+                    last_top_sectpr_start = None
+            if not is_self:
+                depth += 1
+
+    if body_close_start is None:
+        raise RuntimeError("Target docx has no </w:body>.")
+    return last_top_sectpr_start if last_top_sectpr_start is not None else body_close_start
+
+
 def append_docx_body(
     target_docx: Path,
     source_docx: Path,
@@ -928,28 +990,16 @@ def append_docx_body(
                 data = zin.read(item.filename)
                 if item.filename == "word/document.xml":
                     doc_str = data.decode("utf-8")
-                    # Ensure xmlns:m is declared on <w:document ...>
-                    if f'"{M_NS}"' not in doc_str and f"'{M_NS}'" not in doc_str:
-                        doc_str = re.sub(
-                            r"(<w:document\b[^>]*)(>)",
-                            rf'\1 xmlns:m="{M_NS}"\2',
-                            doc_str,
-                            count=1,
-                        )
+                    # Ensure xmlns:m is declared specifically on the <w:document ...> opening tag
+                    doc_open_m = re.search(r"<w:document\b[^>]*>", doc_str, flags=re.DOTALL)
+                    if not doc_open_m:
+                        raise RuntimeError("Target docx has no <w:document> opening tag.")
+                    doc_open_tag = doc_open_m.group(0)
+                    if not re.search(r'\bxmlns:m\s*=\s*["\']', doc_open_tag):
+                        patched_open = doc_open_tag[:-1] + f' xmlns:m="{M_NS}">'
+                        doc_str = doc_str[: doc_open_m.start()] + patched_open + doc_str[doc_open_m.end() :]
                     # Insert right before top-level trailing <w:sectPr or </w:body>
-                    body_close = doc_str.rfind("</w:body>")
-                    if body_close == -1:
-                        raise RuntimeError("Target docx has no </w:body>.")
-                    # Check if <w:sectPr ...> is immediately before </w:body>
-                    tail_region = doc_str[max(0, body_close - 4096) : body_close]
-                    sect_match = None
-                    for m in re.finditer(r"<w:sectPr\b", tail_region):
-                        sect_match = m
-                    # Verify it's not inside <w:pPr>
-                    if sect_match is not None and "</w:pPr>" not in tail_region[sect_match.start() :]:
-                        insert_at = max(0, body_close - 4096) + sect_match.start()
-                    else:
-                        insert_at = body_close
+                    insert_at = _find_body_insert_offset(doc_str)
                     patched_str = doc_str[:insert_at] + fragment + doc_str[insert_at:]
                     patched_bytes = patched_str.encode("utf-8")
                     # Verify well-formed XML before writing
@@ -1173,6 +1223,8 @@ def copy_to_clipboard(text: str) -> Tuple[bool, str]:
                     ["powershell", "-NoProfile", "-Command", ps_cmd],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     env=env,
                 )
                 if proc.returncode == 0:
@@ -1191,15 +1243,28 @@ def copy_to_clipboard(text: str) -> Tuple[bool, str]:
                 return True, "已写入 macOS 剪贴板，切回 Word 直接 Cmd+V 即可。"
             return False, "pbcopy 执行失败。"
         else:
+            last_err = ""
             for tool in (
                 ["wl-copy"],
                 ["xclip", "-selection", "clipboard"],
                 ["xsel", "--clipboard", "--input"],
             ):
                 if shutil.which(tool[0]):
-                    proc = subprocess.run(tool, input=text.encode("utf-8"))
-                    if proc.returncode == 0:
-                        return True, f"已通过 {tool[0]} 写入剪贴板。"
+                    try:
+                        proc = subprocess.run(
+                            tool,
+                            input=text.encode("utf-8"),
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5,
+                        )
+                        if proc.returncode == 0:
+                            return True, f"已通过 {tool[0]} 写入剪贴板。"
+                        last_err = f"{tool[0]} 退出码 {proc.returncode}"
+                    except subprocess.TimeoutExpired:
+                        last_err = f"{tool[0]} 写入剪贴板超时（5s）"
+            if last_err:
+                return False, f"Linux 剪贴板写入失败：{last_err}。"
             return False, "未找到 Linux 剪贴板工具（wl-copy / xclip / xsel）。"
     except Exception as exc:
         return False, f"写入剪贴板失败: {exc}"
@@ -1235,76 +1300,86 @@ BUILTIN_JOURNAL_EQ_PRESETS = {
     "ieee-tac": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.0},
     "aiaa-jgcd": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.0},
     "hkxb-cn": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.5},
+    "aas-cn": {"font_en": "Times New Roman", "font_zh": "宋体", "font_size_pt": 10.5},
 }
+
+BUILTIN_JOURNAL_EQ_ALIASES = {
+    "jgcd": "aiaa-jgcd",
+    "aiaa jgcd": "aiaa-jgcd",
+    "tro": "ieee-tro",
+    "t-ro": "ieee-tro",
+    "ieee t-ro": "ieee-tro",
+    "tac": "ieee-tac",
+    "ieee tac": "ieee-tac",
+    "hkxb": "hkxb-cn",
+    "航空学报": "hkxb-cn",
+    "aas": "aas-cn",
+    "自动化学报": "aas-cn",
+    "thesis": "cn-thesis-default",
+    "cn-thesis": "cn-thesis-default",
+    "学位论文": "cn-thesis-default",
+    "中文硕博学位论文": "cn-thesis-default",
+}
+
+
+def find_journal_presets_repo() -> Optional[Path]:
+    """Locate sibling, env-configured, or globally installed journal-presets repository."""
+    candidates: List[Path] = []
+    env_dir = os.environ.get("JOURNAL_PRESETS_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    home = Path.home()
+    unres_file = Path(os.path.abspath(__file__))
+    candidates.extend([
+        unres_file.parent.parent.parent / "journal-presets",
+        Path(__file__).resolve().parent.parent.parent / "journal-presets",
+        REPO_ROOT / "journal-presets",
+        home / ".agents" / "skills" / "journal-presets",
+        home / ".mirasim" / "skills" / "journal-presets",
+        home / ".claude" / "skills" / "journal-presets",
+        home / ".gemini" / "config" / "skills" / "journal-presets",
+        home / ".codex" / "skills" / "journal-presets",
+        home / "journal-presets",
+    ])
+    seen = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if (cand / "scripts" / "resolve_preset.py").is_file():
+            return cand
+    return None
 
 
 def resolve_journal_equation_preset(query: str) -> dict:
     """Resolve equation typography preset from sibling/env journal-presets repo or built-in fallback."""
-    script_root = Path(__file__).resolve().parent.parent
-    candidates = []
-    if os.environ.get("JOURNAL_PRESETS_DIR"):
-        candidates.append(Path(os.environ["JOURNAL_PRESETS_DIR"]))
-    candidates.extend([script_root.parent / "journal-presets", script_root / "journal-presets", Path.home() / "journal-presets"])
-    for cand in candidates:
-        resolver = cand / "scripts" / "resolve_preset.py"
-        if resolver.is_file():
-            sys.path.insert(0, str(resolver.parent))
-            try:
-                import resolve_preset  # type: ignore
-
-                preset = resolve_preset.find_preset(query)
-                eq = preset.get("equation", {})
-                return {
-                    "id": preset.get("id", query),
-                    "font_en": eq.get("font_en", "Times New Roman"),
-                    "font_zh": eq.get("font_zh", "宋体"),
-                    "font_size_pt": float(eq.get("font_size_pt", 12.0)),
-                }
-            finally:
-                if str(resolver.parent) in sys.path:
-                    sys.path.remove(str(resolver.parent))
+    repo = find_journal_presets_repo()
+    if repo is not None:
+        resolver = repo / "scripts" / "resolve_preset.py"
+        mod_name = f"_eq2word_resolve_preset_{abs(hash(str(resolver.resolve())))}"
+        spec = importlib.util.spec_from_file_location(mod_name, str(resolver))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Failed to load journal-presets resolver: {resolver}")
+        resolve_preset = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(resolve_preset)
+        preset = resolve_preset.find_preset(query)
+        eq = preset.get("equation") or {}
+        size_val = eq.get("font_size_pt")
+        return {
+            "id": preset.get("id") or query,
+            "font_en": eq.get("font_en") or "Times New Roman",
+            "font_zh": eq.get("font_zh") or "宋体",
+            "font_size_pt": float(size_val) if size_val is not None else 12.0,
+        }
     q = query.strip().lower()
-    if q in BUILTIN_JOURNAL_EQ_PRESETS:
-        return {"id": q, **BUILTIN_JOURNAL_EQ_PRESETS[q]}
+    canonical = BUILTIN_JOURNAL_EQ_ALIASES.get(q, q)
+    if canonical in BUILTIN_JOURNAL_EQ_PRESETS:
+        return {"id": canonical, **BUILTIN_JOURNAL_EQ_PRESETS[canonical]}
     raise KeyError(f"Journal preset '{query}' not found (install/clone journal-presets alongside eq2word).")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="eq2word: Convert paper formulas (LaTeX) into Word-ready formats (Times New Roman, 小四 12pt, no numbers)."
-    )
-    parser.add_argument(
-        "--format",
-        choices=["docx", "mathml", "word-latex", "mathtype"],
-        default="docx",
-        help="Target output format (default: docx).",
-    )
-    parser.add_argument("--latex", action="append", help="Input LaTeX formula (repeatable for multiple formulas).")
-    parser.add_argument("--file", type=Path, help="Input file (.json, .txt, or .md for --mixed).")
-    parser.add_argument("--mixed", action="store_true", help="Treat --file as mixed text + inline/display math Markdown.")
-    parser.add_argument("--output", "-o", type=Path, help="Output file path (default: ./eq2word_output.docx for docx).")
-    parser.add_argument("--append", type=Path, help="Append generated OMML equations into an existing .docx file.")
-    parser.add_argument("--no-backup", action="store_true", help="Skip creating .docx.bak backup when using --append.")
-    parser.add_argument("--font", default=None, help="Latin/math font name (default: Times New Roman).")
-    parser.add_argument("--east-asia-font", default=None, help="East Asian font name (default: 宋体).")
-    parser.add_argument("--size", default=None, help="Font size: 小四/12pt/五号/10.5pt etc. (default: 小四).")
-    parser.add_argument(
-        "--journal",
-        default=None,
-        help="Optional target journal preset ID/alias from journal-presets (e.g. ieee-tro, aiaa-jgcd, hkxb-cn).",
-    )
-    parser.add_argument(
-        "--font-mode",
-        choices=["tnr-smart", "all-normal", "cambria"],
-        default="tnr-smart",
-        help="OMML font rendering strategy (default: tnr-smart).",
-    )
-    parser.add_argument("--keep-number", action="store_true", help="Keep equation numbers instead of stripping them.")
-    parser.add_argument("--inline", action="store_true", help="For mathtype format: wrap with $...$ instead of \\[...\\].")
-    parser.add_argument("--clipboard", action="store_true", help="Also copy text output (or MathML for docx) to system clipboard.")
-    parser.add_argument("--json", action="store_true", help="Output structured JSON result.")
-
-    args = parser.parse_args()
+def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     journal_preset = resolve_journal_equation_preset(args.journal) if args.journal else None
     if journal_preset:
         args.font = args.font or journal_preset["font_en"]
@@ -1351,9 +1426,15 @@ def main() -> int:
             append_to=args.append,
             backup=not args.no_backup,
         )
+        if journal_preset:
+            report["journal_preset"] = journal_preset["id"]
+
         clip_msg = None
         if args.clipboard:
-            if mixed_md is not None:
+            if not report["valid"]:
+                clip_msg = "校验未通过，已跳过写入剪贴板（避免覆盖现有剪贴板内容）。"
+                report["clipboard"] = {"ok": False, "message": clip_msg}
+            elif mixed_md is not None:
                 clip_msg = "提示：--mixed 图文混排模式不支持直接写入 MathML 剪贴板，请直接打开生成的 .docx 文件复制。"
                 report["clipboard"] = {"ok": False, "message": clip_msg}
             elif formulas:
@@ -1373,6 +1454,8 @@ def main() -> int:
             status = "PASS" if report["valid"] else "FAIL"
             print(f"[{status}] Word 文档已生成：{report['path']}")
             print(f"  - 原生 OMML 公式数：{report['equation_count']}")
+            if journal_preset:
+                print(f"  - 期刊预设：{journal_preset['id']}")
             shown_font = "Cambria Math" if args.font_mode == "cambria" else args.font
             print(f"  - 字体字号：{shown_font} / {args.east_asia_font}，{args.size} ({half_points / 2:g}pt)，模式={args.font_mode}")
             print(f"  - 编号处理：{'保留原编号' if args.keep_number else '已自动去除公式编号'}")
@@ -1416,22 +1499,21 @@ def main() -> int:
         clip_res = {"ok": ok, "message": msg}
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "format": args.format,
-                    "count": len(outputs),
-                    "outputs": outputs,
-                    "warnings": list(dict.fromkeys(all_warnings)),
-                    "output_file": str(args.output) if args.output else None,
-                    "clipboard": clip_res,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        payload: Dict[str, object] = {
+            "format": args.format,
+            "count": len(outputs),
+            "outputs": outputs,
+            "warnings": list(dict.fromkeys(all_warnings)),
+            "output_file": str(args.output) if args.output else None,
+            "clipboard": clip_res,
+        }
+        if journal_preset:
+            payload["journal_preset"] = journal_preset["id"]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(combined)
+        if journal_preset:
+            print(f"\n[期刊预设] {journal_preset['id']} ({args.font} / {args.east_asia_font}, {args.size})", file=sys.stderr)
         if all_warnings:
             print("\n--- 注意事项 ---", file=sys.stderr)
             for w in dict.fromkeys(all_warnings):
@@ -1439,6 +1521,56 @@ def main() -> int:
         if clip_res:
             print(f"\n[剪贴板] {clip_res['message']}", file=sys.stderr)
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="eq2word: Convert paper formulas (LaTeX) into Word-ready formats (Times New Roman, 小四 12pt, no numbers)."
+    )
+    parser.add_argument(
+        "--format",
+        choices=["docx", "mathml", "word-latex", "mathtype"],
+        default="docx",
+        help="Target output format (default: docx).",
+    )
+    parser.add_argument("--latex", action="append", help="Input LaTeX formula (repeatable for multiple formulas).")
+    parser.add_argument("--file", type=Path, help="Input file (.json, .txt, or .md for --mixed).")
+    parser.add_argument("--mixed", action="store_true", help="Treat --file as mixed text + inline/display math Markdown.")
+    parser.add_argument("--output", "-o", type=Path, help="Output file path (default: ./eq2word_output.docx for docx).")
+    parser.add_argument("--append", type=Path, help="Append generated OMML equations into an existing .docx file.")
+    parser.add_argument("--no-backup", action="store_true", help="Skip creating .docx.bak backup when using --append.")
+    parser.add_argument("--font", default=None, help="Latin/math font name (default: Times New Roman).")
+    parser.add_argument("--east-asia-font", default=None, help="East Asian font name (default: 宋体).")
+    parser.add_argument("--size", default=None, help="Font size: 小四/12pt/五号/10.5pt etc. (default: 小四).")
+    parser.add_argument(
+        "--journal",
+        default=None,
+        help="Optional target journal preset ID/alias from journal-presets (e.g. ieee-tro, aiaa-jgcd, hkxb-cn).",
+    )
+    parser.add_argument(
+        "--font-mode",
+        choices=["tnr-smart", "all-normal", "cambria"],
+        default="tnr-smart",
+        help="OMML font rendering strategy (default: tnr-smart).",
+    )
+    parser.add_argument("--keep-number", action="store_true", help="Keep equation numbers instead of stripping them.")
+    parser.add_argument("--inline", action="store_true", help="For mathtype format: wrap with $...$ instead of \\[...\\].")
+    parser.add_argument("--clipboard", action="store_true", help="Also copy text output (or MathML for docx) to system clipboard.")
+    parser.add_argument("--json", action="store_true", help="Output structured JSON result.")
+
+    args = parser.parse_args()
+    try:
+        return _run_cli(args, parser)
+    except (KeyError, ValueError, FileNotFoundError) as exc:
+        msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+        if args.json:
+            err_payload: Dict[str, object] = {"error": msg}
+            if args.format == "docx":
+                err_payload["valid"] = False
+            print(json.dumps(err_payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"[ERROR] {msg}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

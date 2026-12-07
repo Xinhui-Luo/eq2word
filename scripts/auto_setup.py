@@ -267,6 +267,8 @@ def _link_or_copy_skill(target: Path, dry_run: bool = False) -> Tuple[bool, str]
     if target.exists() and target.resolve() == ROOT.resolve():
         return True, "已链接（无需重复操作）"
     if dry_run:
+        if not _is_link_or_junction(target) and os.path.lexists(str(target)):
+            return True, "[DRY-RUN] 目标目录已存在实体文件夹（将保留不覆盖）"
         return True, f"[DRY-RUN] 将链接至 {target}"
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -289,13 +291,19 @@ def _link_or_copy_skill(target: Path, dry_run: bool = False) -> Tuple[bool, str]
         proc = run_cmd(["cmd", "/c", "mklink", "/J", str(target), str(ROOT)])
         if proc.returncode == 0:
             return True, "已创建目录联接（免管理员权限，随源目录同步更新）"
-        # Fallback: copy essential skill files
+        # Fallback: copy essential skill files (preserve .bin so portable pandoc still works;
+        # skip .venv because Python virtualenvs are non-relocatable)
         shutil.copytree(
             ROOT,
             target,
-            ignore=shutil.ignore_patterns(".venv", ".bin", "__pycache__", ".git", "eq_crops", "*.pyc"),
+            ignore=shutil.ignore_patterns(".venv", "__pycache__", ".git", "eq_crops", "*.pyc"),
         )
-        return True, "已复制到目标 skills 目录"
+        notes = ["已复制到目标 skills 目录"]
+        if (target / ".bin").is_dir():
+            notes.append("含便携版 .bin")
+        if VENV_DIR.is_dir():
+            notes.append("警告：未复制不可迁移的 .venv，PDF 自动裁图需在目标目录重跑 auto_setup.py --deps-only 或在系统 Python 安装 pymupdf")
+        return True, "；".join(notes)
     else:
         os.symlink(str(ROOT), str(target))
         return True, "已创建软链接"

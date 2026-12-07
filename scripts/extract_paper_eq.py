@@ -79,8 +79,11 @@ def _maybe_reexec_in_venv() -> Optional[int]:
         pass
     env = os.environ.copy()
     env["EQ2WORD_IN_VENV"] = "1"
-    proc = subprocess.run([str(vp), str(Path(__file__).resolve()), *sys.argv[1:]], env=env)
-    return proc.returncode
+    try:
+        proc = subprocess.run([str(vp), str(Path(__file__).resolve()), *sys.argv[1:]], env=env)
+        return proc.returncode
+    except OSError:
+        return None
 
 
 def parse_eq_spec(spec: str) -> List[str]:
@@ -88,7 +91,10 @@ def parse_eq_spec(spec: str) -> List[str]:
     Parse user equation number specification into normalized number strings.
     Examples:
       '3'                    -> ['3']
-      '(3), (5-7)'           -> ['3', '5', '6', '7']
+      '(3), 5-7'             -> ['3', '5', '6', '7']
+      '(2-3)'                -> ['2-3']
+      '(2-1)-(2-3)'          -> ['2-1', '2-2', '2-3']
+      '2-3'                  -> ['2', '3']
       '公式 (3) 和 (6)-(8)'   -> ['3', '6', '7', '8']
       'Eq. 2.1,2.2'          -> ['2.1', '2.2']
       '1-3'                  -> ['1', '2', '3']
@@ -96,8 +102,15 @@ def parse_eq_spec(spec: str) -> List[str]:
     cleaned = re.sub(r"(?i)(?:\b(?:eqs?|equations?|formulas?|and)\b\.?|公式|第|式)", " ", spec)
     cleaned = re.sub(r"[，、和与及]", ",", cleaned)
     cleaned = cleaned.replace("（", "(").replace("）", ")")
+    # Protect chapter-hyphen equation numbers wrapped in parens/brackets like (2-3) or [A-1]
+    # before converting range separators and stripping parentheses.
+    cleaned = re.sub(
+        r"[\(\[]\s*([A-Za-z0-9]+)-(\d+[A-Za-z]?)\s*[\)\]]",
+        lambda m: f"{m.group(1)}\x00{m.group(2)}",
+        cleaned,
+    )
     cleaned = cleaned.replace("—", "-").replace("–", "-").replace("~", "-").replace("至", "-").replace("到", "-")
-    # Strip parentheses/brackets so ranges like "(2.1)-(2.3)" become "2.1-2.3"
+    # Strip remaining parentheses/brackets so ranges like "(2.1)-(2.3)" become "2.1-2.3"
     cleaned = re.sub(r"[\(\)\[\]]", "", cleaned)
     # Collapse spaces around range hyphens: "6 - 8" -> "6-8"
     cleaned = re.sub(r"\s*-\s*", "-", cleaned)
@@ -110,13 +123,14 @@ def parse_eq_spec(spec: str) -> List[str]:
             if start <= end and (end - start) <= 100:
                 result.extend(str(i) for i in range(start, end + 1))
                 continue
-        m_sub = re.fullmatch(r"([A-Za-z0-9]+\.)(\d+)-(\1)?(\d+)", tok)
+        m_sub = re.fullmatch(r"([A-Za-z0-9]+[.\x00])(\d+)-(\1)?(\d+)", tok)
         if m_sub:
-            prefix, a, b = m_sub.group(1), int(m_sub.group(2)), int(m_sub.group(4))
+            prefix = m_sub.group(1).replace("\x00", "-")
+            a, b = int(m_sub.group(2)), int(m_sub.group(4))
             if a <= b and (b - a) <= 100:
                 result.extend(f"{prefix}{i}" for i in range(a, b + 1))
                 continue
-        result.append(tok)
+        result.append(tok.replace("\x00", "-"))
     return list(dict.fromkeys(result))
 
 
@@ -125,7 +139,9 @@ def parse_eq_spec(spec: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def _strip_tex_comments(src: str) -> str:
-    return re.sub(r"(?<!\\)%[^\n]*", "", src)
+    # Strip '%' to end-of-line only when preceded by an even number of backslashes
+    # (so '\%' is kept as literal percent, while '\\%' keeps '\\' and strips the comment).
+    return re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", r"\1", src)
 
 
 def _read_braced(src: str, start: int) -> Optional[Tuple[str, int]]:
@@ -321,12 +337,11 @@ def extract_from_tex(tex_path: Path, targets: Sequence[str], list_all: bool = Fa
     # Combined token scanner so \chapter, \section, \begin{subequations}, \end{subequations}, and math envs
     # are processed strictly in document order
     token_pat = re.compile(
-        r"(?P<chapter>\\chapter\*?\{)"
-        r"|(?P<section>\\section\*?\{)"
+        r"(?P<chapter>\\chapter\*?\s*(?:\[[^\]]*\]\s*)?\{)"
+        r"|(?P<section>\\section\*?\s*(?:\[[^\]]*\]\s*)?\{)"
         r"|(?P<sub_begin>\\begin\{subequations\})"
         r"|(?P<sub_end>\\end\{subequations\})"
-        r"|(?P<env>\\begin\{(?P<env_name>equation|align|gather|multline|eqnarray|flalign|alignat|equation\*|align\*|gather\*|alignat\*)\}"
-        r"(?:\{[^{}]*\})?"
+        r"|(?P<env>\\begin\{(?P<env_name>equation|align|gather|multline|eqnarray|flalign|alignat|equation\*|align\*|gather\*|multline\*|eqnarray\*|flalign\*|alignat\*)\}"
         r"(?P<env_body>.*?)"
         r"\\end\{(?P=env_name)\})",
         flags=re.DOTALL,
@@ -383,11 +398,17 @@ def extract_from_tex(tex_path: Path, targets: Sequence[str], list_all: bool = Fa
             continue
 
         env_name = m.group("env_name")
-        body = m.group("env_body").strip()
+        raw_body = m.group("env_body")
+        if env_name in {"alignat", "alignat*"}:
+            # Consume optional/required column-count argument {N} only on alignat / alignat*
+            raw_body = re.sub(r"^\s*\{\s*\d+\s*\}", "", raw_body, count=1)
+        body = raw_body.strip()
         is_starred = env_name.endswith("*")
 
         if env_name in {"align", "gather", "eqnarray", "flalign", "alignat"}:
             rows = _split_top_level_rows(body)
+            pending_rows: List[str] = []
+            inner_env = "gathered" if env_name == "gather" else "aligned"
             for row in rows:
                 row_s = row.strip()
                 if not row_s:
@@ -396,15 +417,24 @@ def extract_from_tex(tex_path: Path, targets: Sequence[str], list_all: bool = Fa
                 if tag_txt is not None:
                     eq_num = tag_txt
                 elif re.search(r"\\(nonumber|notag)(?![A-Za-z])", row_s):
+                    cleaned_row = re.sub(r"\\(?:nonumber|notag)(?![A-Za-z])", "", row_s).strip()
+                    if cleaned_row:
+                        pending_rows.append(cleaned_row)
                     continue
                 else:
                     eq_num = _next_eq_number()
-                label_m = re.search(r"\\label\{([^{}]*)\}", row_s)
+                if pending_rows:
+                    combined = " \\\\\n".join(pending_rows + [row_s])
+                    full_tex = f"\\begin{{{inner_env}}}\n{combined}\n\\end{{{inner_env}}}"
+                    pending_rows = []
+                else:
+                    full_tex = row_s
+                label_m = re.search(r"\\label\{([^{}]*)\}", row_s) or re.search(r"\\label\{([^{}]*)\}", full_tex)
                 found_all.append({
                     "number": eq_num,
                     "env": env_name,
                     "label": label_m.group(1) if label_m else "",
-                    "latex": _expand_macros(row_s, zero_arg, param_macros),
+                    "latex": _expand_macros(full_tex, zero_arg, param_macros),
                 })
         else:
             tag_txt = _extract_tag_text(body)

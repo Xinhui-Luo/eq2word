@@ -2,6 +2,21 @@
 
 All notable changes to `eq2word` will be documented in this file.
 
+## [1.2.1] - 2026-12-07
+
+### Added
+- **Cross-skill `journal-presets` discovery (`eq2word.py`)**: Upgraded `find_journal_presets_repo()` to check `JOURNAL_PRESETS_DIR`, un-resolved symlink sibling, resolved sibling, local `REPO_ROOT/journal-presets`, and standard Agent skill directories (`~/.agents/skills`, `~/.mirasim/skills`, `~/.claude/skills`, `~/.gemini/config/skills`, `~/.codex/skills`, `~/journal-presets`), using `importlib.util.spec_from_file_location` to eliminate `sys.modules` stale-cache bugs.
+- **Expanded built-in journal aliases & CLI summaries**: Added fallback aliases (`JGCD`, `TRO`, `TAC`, `HKXB`, `航空学报`, `自动化学报`, `thesis`, `cn-thesis`), null-safe font extraction, clean `(KeyError, ValueError, FileNotFoundError)` handling in `main()` (respecting `--json` with exit code `1`), and resolved `journal_preset` ID in both JSON and text CLI outputs.
+- **CI matrix expansion**: Added `macos-latest` runner, Python `3.9` and `3.12` matrix, and `pymupdf` installation in `.github/workflows/ci.yml` so PDF extraction regression tests execute in CI.
+
+### Fixed
+- **OMML italics, whitespace & schema ordering (`eq2word.py`)**: Preserved `<w:i/>` for `\textit{foo}` in `tnr-smart` by checking `m:sty="i"` before `m:nor`; added `xml:space="preserve"` on `<m:t>` nodes with leading/trailing spaces (e.g. `\text{其中 } x`); inserted newly created `<w:rPrDefault>` at index `0` inside `<w:docDefaults>` per OOXML `CT_DocDefaults` sequence.
+- **`--append` XML robustness (`eq2word.py`)**: Checked `xmlns:m` specifically on the `<w:document ...>` opening tag and replaced the 4096-byte tail window with depth-aware `<w:body>` scanning to locate trailing top-level `<w:sectPr>` of any size.
+- **Clipboard & MathType hardening (`eq2word.py`)**: Added `timeout=5, stdout=DEVNULL, stderr=DEVNULL` for Linux clipboard tools, `encoding="utf-8", errors="replace"` for Windows PowerShell, skipped clipboard overwrite when `.docx` validation fails (`valid=False`), and preserved spaces inside `\text{if }` in `convert_to_mathtype_tex`.
+- **Paper extractor edge cases (`extract_paper_eq.py`)**: Stopped consuming leading `{...}` on non-`alignat` environments (e.g. `\begin{equation}{a+b}=c\end{equation}`); supported `\section[Short]{Long}` and `\chapter[Short]{Long}`; fixed `\\%` even-backslash comment stripping; accumulated preceding `\nonumber`/`\notag` lines in `align` into the next numbered equation; distinguished parenthesized chapter-hyphen numbers like `"(2-3)"` from ranges `"2-3"`; guarded `.venv` subprocess re-exec against `OSError`.
+- **Setup & env hints (`auto_setup.py`, `check_env.py`)**: Preserved portable `.bin` on Windows `copytree` fallback with a clear warning when `.venv` isn't copied; fixed `--dry-run` message for existing real directories; suggested `apt`/`dnf install pandoc` on Linux in `check_env.py`.
+- **Docs & tests**: Updated `SKILL.md`, `README.md`, and `README_EN.md`, and added comprehensive Batch 2 regression tests in `tests/test_eq2word.py`.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

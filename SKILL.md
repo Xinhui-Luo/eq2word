@@ -40,7 +40,7 @@ description: >-
         ```
      2. 若为 **`.tex` / `.md` / `.docx`（带 Pandoc）**：脚本返回结构化 LaTeX（`.tex` 已支持常见 `\newcommand` / `\DeclareMathOperator` 宏展开、`align` 内嵌 `cases`/矩阵、章节编号与 `subequations`），核对后直接进入转换步骤。
      3. 若为 **`.pdf`**：
-        - 若脚本输出了高清裁图 `image_path`（`engine: pymupdf` 或 `pdftoppm`），用文件读取/视觉能力**看图转录**，绝不依赖原始 PDF 文本抽取结果拼公式。若遇到多行大矩阵/长公式上下边缘被裁断，追加 `--pad-top 160 --pad-bottom 160` 重裁。
+        - 若脚本输出了裁图或整页渲染 `image_path`（`engine: pymupdf` 精准裁图，或 `engine: pypdf` / `pdfplumber` 配合 `pdftoppm` 整页渲染），用文件读取/视觉能力**看图转录**，绝不依赖原始 PDF 文本抽取结果拼公式。若遇到多行大矩阵/长公式上下边缘被裁断，追加 `--pad-top 160 --pad-bottom 160` 重裁。
         - 若脚本返回 `mode: agent-direct-read`（未装 `pymupdf`），直接用读文件能力定位该 PDF 对应页并视觉核读，同时提示用户可安装 `pymupdf` 提速。
      4. 核对编号与原文一一对应后，再剥离编号并转换输出。
 
@@ -81,9 +81,14 @@ description: >-
      ```bash
      python "<SKILL_DIR>/scripts/eq2word.py" --format docx --latex "E = mc^2" -o "<输出路径>.docx"
      ```
-   - **追加到已有论文草稿**：加 `--append "<目标.docx>"`（脚本会自动创建 `<目标.docx>.bak` 备份并以最小侵入方式注入，避免破坏原论文样式与 XML）。
-   - **一键写入系统剪贴板**：附加 `--clipboard`（Windows 走 PowerShell UTF-8 `Set-Clipboard`，规避中文 Windows 乱码）。
-   - **按需覆盖排版参数**：`--size 五号` / `--font "Cambria Math"` / `--font-mode cambria` / `--keep-number`。
+   - **按目标期刊自动套用公式排版（`--journal <id|alias>`）**：自动发现同级或本机 Agent skills 目录中的 `journal-presets`（也可通过环境变量 `JOURNAL_PRESETS_DIR` 显式指定路径；未安装时自动回退内置常用期刊预设与别名）：
+     ```bash
+     python "<SKILL_DIR>/scripts/eq2word.py" --format docx --journal ieee-tro --latex "E = mc^2" -o eq_tro.docx
+     python "<SKILL_DIR>/scripts/eq2word.py" --format docx --journal 航空学报 --latex "E = mc^2" -o eq_hkxb.docx
+     ```
+   - **追加到已有论文草稿**：加 `--append "<目标.docx>"`（脚本默认自动创建 `<目标.docx>.bak` 备份并以最小侵入方式注入，避免破坏原论文样式与 XML；加 `--no-backup` 可跳过生成 `.bak`）。
+   - **一键写入系统剪贴板**：附加 `--clipboard`（Windows 走 PowerShell UTF-8 `Set-Clipboard`，规避中文 Windows 乱码；`.docx` 校验失败时自动跳过写入，不覆盖剪贴板）。
+   - **按需覆盖排版与输出参数**：`--size 五号` / `--font "Times New Roman"` / `--east-asia-font "宋体"` / `--font-mode cambria`（保留 Word 原生 `Cambria Math` 数学渲染、仅统一公式字号，无需再额外传 `--font "Cambria Math"`）/ `--keep-number` / `--json`（输出结构化 JSON 结果与错误信息）。
 3. **验证与交付**：
    - `docx` 模式必须检查脚本返回的 `[PASS]`、`equation_count` 与 `leaked_latex == []`；若出现 `FAIL`（如未闭合括号或 Pandoc 未识别宏导致原样泄漏），修复 LaTeX 后重跑，直到 `[PASS]`。
    - 向用户交付时给出：

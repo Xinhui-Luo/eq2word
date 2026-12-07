@@ -13,7 +13,7 @@
   <a href="https://github.com/Xinhui-Luo/eq2word/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xinhui-Luo/eq2word/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Agent Skills Spec" src="https://img.shields.io/badge/Agent_Skills-SKILL.md_Spec-2ea44f" />
   <img alt="Word OMML" src="https://img.shields.io/badge/Word-Native_OMML_%7C_TNR_12pt-2b579a" />
-  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS-0969da" />
+  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-0969da" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-blue" />
 </p>
 
@@ -103,23 +103,27 @@ python scripts/auto_setup.py --deps-only
 # 1. 默认：生成新罗马、小四、无编号的 Word .docx（带 OOXML 自动校验）
 python scripts/eq2word.py --format docx --latex '\mathcal{L} = \frac{1}{N}\sum_{i=1}^N (y_i - \hat{y}_i)^2' -o eq.docx
 
-# 2. 追加到已有 Word 文档末尾（自动生成 thesis_draft.docx.bak 备份，最小侵入注入）
+# 2. 按目标期刊规范自动套用公式字号与字体（联动 journal-presets，支持 ID/中英文别名与内置兜底）
+python scripts/eq2word.py --format docx --journal ieee-tro --latex 'E = mc^2' -o eq_tro.docx
+python scripts/eq2word.py --format docx --journal 航空学报 --latex 'E = mc^2' -o eq_hkxb.docx
+
+# 3. 追加到已有 Word 文档末尾（自动生成 thesis_draft.docx.bak 备份，最小侵入注入）
 python scripts/eq2word.py --format docx --latex 'E = mc^2' --append thesis_draft.docx
 
-# 3. 输出 MathML 并直接写入系统剪贴板
+# 4. 输出 MathML 并直接写入系统剪贴板
 python scripts/eq2word.py --format mathml --latex '\frac{\partial L}{\partial \theta}' --clipboard
 
-# 4. 输出 Word Alt+= 兼容 LaTeX（无需 Pandoc）
+# 5. 输出 Word Alt+= 兼容 LaTeX（无需 Pandoc）
 python scripts/eq2word.py --format word-latex --latex '\bm{x} \in \mathbb{R}^d'
 
-# 5. 输出 MathType Toggle TeX（无需 Pandoc）
+# 6. 输出 MathType Toggle TeX（无需 Pandoc）
 python scripts/eq2word.py --format mathtype --latex '\frac{1}{n}\sum_{i=1}^n x_i'
 
-# 6. 上传整篇论文按编号提取（.pdf 高清裁图 / .tex 源码无损提取 / .md / .docx）
+# 7. 上传整篇论文按编号提取（.pdf 高清裁图 / .tex 源码无损提取 / .md / .docx）
 python scripts/extract_paper_eq.py paper.pdf --eq "3, 6-8" --pad-top 120 --pad-bottom 120
 python scripts/extract_paper_eq.py paper.tex --eq "1, 2.1-2.3"
 
-# 7. 环境体检 & 运行全部单元测试
+# 8. 环境体检 & 运行全部单元测试
 python scripts/check_env.py
 python tests/test_eq2word.py
 ```

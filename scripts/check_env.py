@@ -108,9 +108,14 @@ def main() -> int:
     }
 
     if not pandoc_bin:
+        if os_name == "Windows":
+            pandoc_hint = " winget install JohnMacFarlane.Pandoc"
+        elif os_name == "Darwin":
+            pandoc_hint = " brew install pandoc"
+        else:
+            pandoc_hint = " sudo apt install pandoc（或 sudo dnf install pandoc）"
         report["install_hints"].append(
-            "推荐安装 Pandoc（启用原生 .docx 与 MathML 输出）："
-            + (" winget install JohnMacFarlane.Pandoc" if os_name == "Windows" else " brew install pandoc")
+            "推荐安装 Pandoc（启用原生 .docx 与 MathML 输出）：" + pandoc_hint
         )
     if not has_fitz:
         report["install_hints"].append(

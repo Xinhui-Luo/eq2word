@@ -13,7 +13,7 @@
   <a href="https://github.com/Xinhui-Luo/eq2word/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xinhui-Luo/eq2word/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Agent Skills Spec" src="https://img.shields.io/badge/Agent_Skills-SKILL.md_Spec-2ea44f" />
   <img alt="Word OMML" src="https://img.shields.io/badge/Word-Native_OMML_%7C_TNR_12pt-2b579a" />
-  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS-0969da" />
+  <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-0969da" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-blue" />
 </p>
 
@@ -68,6 +68,10 @@ python scripts/auto_setup.py --deps-only
 # Default: native Word OMML .docx (Times New Roman, 12pt, equation number stripped)
 python3 scripts/eq2word.py --format docx --latex '\mathcal{L} = \frac{1}{N}\sum_{i=1}^N (y_i - \hat{y}_i)^2 \tag{3}' -o eq.docx
 
+# Apply target journal typography automatically via journal-presets (ID / alias / built-in fallback)
+python3 scripts/eq2word.py --format docx --journal ieee-tro --latex 'E = mc^2' -o eq_tro.docx
+python3 scripts/eq2word.py --format docx --journal JGCD --latex 'E = mc^2' -o eq_jgcd.docx
+
 # Append to an existing Word draft
 python3 scripts/eq2word.py --format docx --latex 'E = mc^2' --append thesis.docx
 
@@ -95,6 +99,7 @@ python3 scripts/extract_paper_eq.py paper.tex --eq "1-3"
 | **eq2word** (this repo) | Paper equations (screenshots / text / PDF) → native Word OMML (supports `--journal`) | ✅ Open Source |
 | [tab2word](https://github.com/Xinhui-Luo/tab2word) | Zero-dependency academic three-line table converter for Word/WPS (`.docx`) | ✅ Open Source |
 | [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | Machine-readable formatting presets for 27 Control/Robotics/Aerospace journals | ✅ Open Source |
+| [cite-guard](https://github.com/Xinhui-Luo/cite-guard) | Academic reference verification (Crossref/OpenAlex/arXiv), metadata enrichment & GB/T 7714 / journal formatting + Word `.docx` export | ✅ Open Source |
 
 ---
 
