@@ -1,13 +1,9 @@
 ---
 name: eq2word
 description: >-
-  Convert academic paper equations from screenshots, copy-pasted PDF/web text,
-  or uploaded papers (by equation number, e.g. "Eq. 3", "公式 (2)-(5)") into
-  Microsoft Word usable equations (default: native OMML .docx in Times New Roman,
-  12pt / 小四, without equation numbers), with on-demand format switching between
-  docx, mathml, word-latex, and mathtype plus Windows/macOS clipboard support.
-  Use when the user asks to extract, transcribe, or convert paper formulas into
-  Word equations. Not for pure LaTeX-only OCR or general non-equation Word editing.
+  Convert paper equations from screenshots, PDF/web text, or uploaded papers (e.g. Eq. 3)
+  into editable Word equations (native OMML .docx, MathML, Word LaTeX, MathType + clipboard,
+  --journal presets; 论文公式转 Word). Not for pure LaTeX-only OCR.
 ---
 
 # eq2word：论文公式转 Word 可编辑公式
@@ -89,7 +85,8 @@ description: >-
    - **追加到已有论文草稿**：加 `--append "<目标.docx>"`（脚本默认自动创建 `<目标.docx>.bak` 备份并以最小侵入方式注入，避免破坏原论文样式与 XML；加 `--no-backup` 可跳过生成 `.bak`）。
    - **一键写入系统剪贴板**：附加 `--clipboard`（Windows 走 PowerShell UTF-8 `Set-Clipboard`，规避中文 Windows 乱码；`.docx` 校验失败时自动跳过写入，不覆盖剪贴板）。
    - **按需覆盖排版与输出参数**：`--size 五号` / `--font "Times New Roman"` / `--east-asia-font "宋体"` / `--font-mode cambria`（保留 Word 原生 `Cambria Math` 数学渲染、仅统一公式字号，无需再额外传 `--font "Cambria Math"`）/ `--keep-number` / `--json`（输出结构化 JSON 结果与错误信息）。
-3. **验证与交付**：
+3. **验证、自主执行边界与交付**：
+   - **已授权任务直通跑完（适配 GPT-6.3 / 现代推理模型）**：用户已提供截图、文本或论文路径与公式号时，直接串联 `extract_paper_eq.py` → `eq2word.py` 执行并跑完 `[PASS]` 校验（单线程常规推理即可，勿派子智能体），**不在中途停下汇报计划**；仅在缺少 `pandoc`/`pymupdf` 需要安装依赖、或存在模糊 `[存疑]` 符号时再征询用户。用户当轮显式指定的格式/字号/编号规则优先于默认值。
    - `docx` 模式必须检查脚本返回的 `[PASS]`、`equation_count` 与 `leaked_latex == []`；若出现 `FAIL`（如未闭合括号或 Pandoc 未识别宏导致原样泄漏），修复 LaTeX 后重跑，直到 `[PASS]`。
    - 向用户交付时给出：
      1. **最终文件链接 / 可复制内容**（若加了 `--clipboard`，明确提示已进剪贴板、切回 Word 直接 `Ctrl+V`）；

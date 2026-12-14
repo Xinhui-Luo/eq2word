@@ -2,6 +2,14 @@
 
 All notable changes to `eq2word` will be documented in this file.
 
+## [1.2.2] - 2026-12-14
+
+### Improved
+- **GPT-6.3 Astra & OpenAI Codex Skill Compatibility (`SKILL.md`, `agents/openai.yaml`, `tests/test_eq2word.py`)**:
+  - Tightened `SKILL.md` frontmatter `description` (544 → 239 chars) with front-loaded triggers and scope boundaries to prevent skill-index truncation in Codex;
+  - Added official `agents/openai.yaml` metadata (`interface` + `policy.allow_implicit_invocation: true`) and explicit autonomous execution / user-override rules while preserving dependency-install and `[存疑]` confirmation gates;
+  - Added `test_skill_metadata_and_openai_yaml` regression guard in `tests/test_eq2word.py`.
+
 ## [1.2.1] - 2026-12-07
 
 ### Added

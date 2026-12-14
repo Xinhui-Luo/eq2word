@@ -1,0 +1,8 @@
+interface:
+  display_name: "eq2word (论文公式转 Word)"
+  short_description: "论文截图/文本/PDF 公式一键转为 Word 原生可编辑 OMML 公式"
+  brand_color: "#2563EB"
+  default_prompt: "Use $eq2word to convert paper equations from a screenshot, pasted text, or PDF equation numbers into editable Word OMML (.docx)."
+
+policy:
+  allow_implicit_invocation: true

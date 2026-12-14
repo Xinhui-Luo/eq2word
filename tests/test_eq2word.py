@@ -1154,6 +1154,27 @@ class TestEq2Word(unittest.TestCase):
             self.assertIn("dnf", hints_text)
             self.assertNotIn("brew", hints_text)
 
+    def test_skill_metadata_and_openai_yaml(self):
+        import re
+
+        skill_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        m = re.match(r"^---\n(.*?)\n---\n", skill_txt, flags=re.DOTALL)
+        self.assertIsNotNone(m)
+        fm = m.group(1)
+        self.assertIn("name: eq2word", fm)
+        desc = " ".join(
+            line.strip()
+            for line in fm.splitlines()
+            if not line.startswith("name:") and not line.startswith("description:")
+        )
+        self.assertGreaterEqual(len(desc), 40)
+        self.assertLessEqual(len(desc), 300)
+
+        oa_yaml = (ROOT / "agents" / "openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("display_name:", oa_yaml)
+        self.assertIn("$eq2word", oa_yaml)
+        self.assertIn("allow_implicit_invocation:", oa_yaml)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
