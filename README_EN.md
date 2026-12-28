@@ -1,7 +1,7 @@
 # eq2word
 
 <p align="center">
-  <strong>An Open-Source Agent Skill for Converting Paper Equations into Microsoft Word Editable Equations</strong><br/>
+  <strong>A Source-Available Agent Skill for Converting Paper Equations into Microsoft Word Editable Equations</strong><br/>
   <sub>Screenshots / garbled PDF copy-paste / numbered equations from uploaded papers → Native Word OMML (.docx, Times New Roman 12pt, equation numbers stripped by default), with on-demand switching to MathML, Word LaTeX, and MathType.</sub>
 </p>
 
@@ -14,7 +14,7 @@
   <img alt="Agent Skills Spec" src="https://img.shields.io/badge/Agent_Skills-SKILL.md_Spec-2ea44f" />
   <img alt="Word OMML" src="https://img.shields.io/badge/Word-Native_OMML_%7C_TNR_12pt-2b579a" />
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-0969da" />
-  <img alt="License" src="https://img.shields.io/badge/License-MIT-blue" />
+  <a href="./LICENSE"><img alt="License: MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" /></a>
 </p>
 
 ---
@@ -57,7 +57,7 @@ python scripts/auto_setup.py --deps-only
 `auto_setup.py` automatically:
 1. Installs Pandoc (or downloads an official portable binary into `eq2word/.bin/` on Windows/macOS with no admin rights).
 2. Installs `pymupdf` into an isolated `eq2word/.venv/` for high-DPI PDF equation cropping.
-3. Registers `eq2word` into detected local agents (`~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills`) using admin-free NTFS junctions (`mklink /J`) on Windows and symlinks on macOS/Linux (skippable via `--deps-only`).
+3. Registers `eq2word` into detected local agents (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.agents/skills`, etc.) using admin-free NTFS junctions (`mklink /J`) on Windows and symlinks on macOS/Linux (skippable via `--deps-only`). *(Note: Official Claude Code support has been discontinued following the switch to `MITNC-1.1`; legacy directory detection in scripts is retained only for backward compatibility. See [research-lets-go/STATEMENT.md](https://github.com/Xinhui-Luo/research-lets-go/blob/main/STATEMENT.md) for background and migration options.)*
 4. Runs `scripts/check_env.py` and `tests/test_eq2word.py` to verify everything passes.
 
 ---
@@ -95,14 +95,14 @@ python3 scripts/extract_paper_eq.py paper.tex --eq "1-3"
 
 | Repository | Purpose | Status |
 | :--- | :--- | :--- |
-| [research-lets-go](https://github.com/Xinhui-Luo/research-lets-go) | Literature discovery, attribution-audited deep reading, and Obsidian research vault | ✅ Open Source |
-| **eq2word** (this repo) | Paper equations (screenshots / text / PDF) → native Word OMML (supports `--journal`) | ✅ Open Source |
-| [tab2word](https://github.com/Xinhui-Luo/tab2word) | Zero-dependency academic three-line table converter for Word/WPS (`.docx`) | ✅ Open Source |
-| [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | Machine-readable formatting presets for 27 Control/Robotics/Aerospace journals | ✅ Open Source |
-| [cite-guard](https://github.com/Xinhui-Luo/cite-guard) | Academic reference verification (Crossref/OpenAlex/arXiv), metadata enrichment & GB/T 7714 / journal formatting + Word `.docx` export | ✅ Open Source |
+| [research-lets-go](https://github.com/Xinhui-Luo/research-lets-go) | Literature discovery, attribution-audited deep reading, and Obsidian research vault | ✅ MITNC-1.1 |
+| **eq2word** (this repo) | Paper equations (screenshots / text / PDF) → native Word OMML (supports `--journal`) | ✅ MITNC-1.1 |
+| [tab2word](https://github.com/Xinhui-Luo/tab2word) | Zero-dependency academic three-line table converter for Word/WPS (`.docx`) | ✅ MITNC-1.1 |
+| [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | Machine-readable formatting presets for 27 Control/Robotics/Aerospace journals | ✅ MITNC-1.1 |
+| [cite-guard](https://github.com/Xinhui-Luo/cite-guard) | Academic reference verification (Crossref/OpenAlex/arXiv), metadata enrichment & GB/T 7714 / journal formatting + Word `.docx` export | ✅ MITNC-1.1 |
 
 ---
 
 ## License
 
-Released under the [MIT License](./LICENSE).
+Released under the **[MIT + No Capture License (`MITNC-1.1`)](./LICENSE)** (Source-Available License, Not OSI Open Source; SPDX: `LicenseRef-MITNC-1.1`). Free for personal, academic, and commercial use by all non-Excluded parties; excludes AI labs that train on public works while imposing asymmetric research restrictions or VIP gating. See [research-lets-go/STATEMENT.md](https://github.com/Xinhui-Luo/research-lets-go/blob/main/STATEMENT.md) for background and platform migration guidance.

@@ -1,7 +1,7 @@
 # eq2word
 
 <p align="center">
-  <strong>论文公式一键转 Word 可编辑公式的开源 Agent Skill</strong><br/>
+  <strong>论文公式一键转 Word 可编辑公式的 Agent Skill</strong><br/>
   <sub>截图 / PDF 复制乱码 / 整篇论文按公式编号提取 → 默认原生 Word OMML（Times New Roman 新罗马 · 小四 12pt · 自动去编号），支持 4 种格式按需切换与双击一键配置。</sub>
 </p>
 
@@ -14,7 +14,7 @@
   <img alt="Agent Skills Spec" src="https://img.shields.io/badge/Agent_Skills-SKILL.md_Spec-2ea44f" />
   <img alt="Word OMML" src="https://img.shields.io/badge/Word-Native_OMML_%7C_TNR_12pt-2b579a" />
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-0969da" />
-  <img alt="License" src="https://img.shields.io/badge/License-MIT-blue" />
+  <a href="./LICENSE"><img alt="License: MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" /></a>
 </p>
 
 ---
@@ -61,7 +61,7 @@ python scripts/auto_setup.py --deps-only
 ### 一键安装脚本会自动替你干完 4 件事（免管理员权限、免手配环境变量）
 1. **自动配置 Pandoc**：Windows 优先 `winget` 安装，失败时自动下载官方绿色便携版解压到 `eq2word/.bin/pandoc.exe`；macOS 优先 `brew`，无 Homebrew 时自动下载官方便携版到 `eq2word/.bin/pandoc`。
 2. **国内清华源自动装 PyMuPDF**：装在独立隔离的 `eq2word/.venv/` 中，不污染系统 Python，开启 **PDF 论文按公式编号自动高清裁图**。
-3. **自动注册到本机所有本地 Agent**（加 `--deps-only` 可跳过）：自动探测并接入 **Antigravity (`~/.gemini/config/skills`)、Claude Code (`~/.claude/skills`)、Codex CLI (`~/.codex/skills`) 与 `~/.agents/skills`**（Windows 使用免管理员权限的 `mklink /J` 目录联接，macOS 使用软链）。
+3. **自动注册到本机本地 Agent**（加 `--deps-only` 可跳过）：自动探测并接入 **Antigravity (`~/.gemini/config/skills`)、Codex CLI (`~/.codex/skills`) 与 `~/.agents/skills`** 等本地技能目录（Windows 使用免管理员权限的 `mklink /J` 目录联接，macOS 使用软链）。*注：本仓库已切换至 [`MITNC-1.1`](./LICENSE) 并停止官方推荐与适配 Claude Code（旧版脚本中的探测路径仅作历史兼容保留），推荐使用 DeepSeek Harness、Kimi Code、ZCode、Antigravity 或 Codex CLI，详情与迁移说明见 [research-lets-go/STATEMENT.md](https://github.com/Xinhui-Luo/research-lets-go/blob/main/STATEMENT.md)。*
 4. **自动跑完端到端单元测试**：看到 `🎉 全部配置完成` 后重开一次本地 Agent 即可直接使用。
 
 ---
@@ -134,7 +134,7 @@ python tests/test_eq2word.py
 
 ```text
 eq2word/
-├── SKILL.md                           # Agent Skill 主指令（支持 Antigravity / Claude Code / Codex 等）
+├── SKILL.md                           # Agent Skill 主指令（支持 DeepSeek Harness / Kimi Code / ZCode / Antigravity / Codex 等）
 ├── 一键安装.bat                        # Windows 双击傻瓜一键安装器
 ├── 一键安装.command                    # macOS 双击傻瓜一键安装器
 ├── scripts/
@@ -151,7 +151,7 @@ eq2word/
 ├── README.md                          # 中文说明
 ├── README_EN.md                       # English README
 ├── CHANGELOG.md                       # 版本记录
-└── LICENSE                            # MIT 开源协议
+└── LICENSE                            # MITNC-1.1（MIT + No Capture，源码可得协议）
 ```
 
 ---
@@ -160,14 +160,14 @@ eq2word/
 
 | 项目 | 定位 | 状态 |
 | :--- | :--- | :--- |
-| [research-lets-go](https://github.com/Xinhui-Luo/research-lets-go) | 科研前半程：文献检索验真、归因精读、逆向降维开题、Obsidian 知识库 | ✅ 已开源 |
-| **eq2word**（本仓库） | 论文公式截图/文本/整篇 PDF → Word 原生可编辑 OMML 公式（支持 `--journal`） | ✅ 已开源 |
-| [tab2word](https://github.com/Xinhui-Luo/tab2word) | 论文表格截图/LaTeX/CSV → Word 原生标准学术三线表（零依赖） | ✅ 已开源 |
-| [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | 控制·机器人·航空航天 27 个中英文期刊机器可读排版规范底座 | ✅ 已开源 |
-| [cite-guard](https://github.com/Xinhui-Luo/cite-guard) | 参考文献防幻觉验真 + 元数据补全 + GB/T 7714 / 期刊格式与 Word `.docx` 导出 | ✅ 已开源 |
+| [research-lets-go](https://github.com/Xinhui-Luo/research-lets-go) | 科研前半程：文献检索验真、归因精读、逆向降维开题、Obsidian 知识库 | ✅ MITNC-1.1 |
+| **eq2word**（本仓库） | 论文公式截图/文本/整篇 PDF → Word 原生可编辑 OMML 公式（支持 `--journal`） | ✅ MITNC-1.1 |
+| [tab2word](https://github.com/Xinhui-Luo/tab2word) | 论文表格截图/LaTeX/CSV → Word 原生标准学术三线表（零依赖） | ✅ MITNC-1.1 |
+| [journal-presets](https://github.com/Xinhui-Luo/journal-presets) | 控制·机器人·航空航天 27 个中英文期刊机器可读排版规范底座 | ✅ MITNC-1.1 |
+| [cite-guard](https://github.com/Xinhui-Luo/cite-guard) | 参考文献防幻觉验真 + 元数据补全 + GB/T 7714 / 期刊格式与 Word `.docx` 导出 | ✅ MITNC-1.1 |
 
 ---
 
-## 开源协议
+## 许可协议
 
-基于 [MIT License](./LICENSE) 开源，欢迎自由使用、分享给实验室同学或提交 Issue / PR 改进。
+本项目采用 **[MIT + No Capture License (`MITNC-1.1`)](./LICENSE)**（源码可得协议，非 OSI 开源协议；SPDX：`LicenseRef-MITNC-1.1`）。所有个人、高校、科研团队及非受限企业均可免费使用、修改、分发与商用，仅排除对公开科研实施双标限制或 VIP 门禁的封闭 AI 厂商。关于换证背景、立场声明与平台迁移指引，详见 [research-lets-go/STATEMENT.md](https://github.com/Xinhui-Luo/research-lets-go/blob/main/STATEMENT.md)。
